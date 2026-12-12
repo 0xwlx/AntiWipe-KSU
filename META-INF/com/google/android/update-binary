@@ -1,0 +1,8 @@
+#!/sbin/sh
+# KernelSU / SukiSU 管理器安装时由内置 installer 调用 customize.sh，不会执行本脚本；
+# 保留 META-INF 仅用于通过各分支管理器 APK 的模块 ZIP 格式校验，并拦截误在 Recovery 下刷入。
+echo "**************************************************"
+echo "! 请在系统内使用 KernelSU / SukiSU 管理器刷入本模块"
+echo "! 锁 BL 临时 Root 环境严禁在 Recovery 下刷入任何包"
+echo "**************************************************"
+exit 1

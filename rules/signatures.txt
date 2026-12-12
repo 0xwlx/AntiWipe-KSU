@@ -1,0 +1,64 @@
+# AntiWipe L3 静态巡检特征库 v0.2.0
+# 字段格式（以 | 分隔）:
+#   TYPE|SEVERITY|RULE_ID|PATTERN|DESCRIPTION
+#
+# TYPE 类型:
+#   SHA256  - 精确匹配文件或解包载荷的 SHA-256（小写）
+#   REGEX   - 扩展正则表达式（grep -E），同时扫描脚本文本、ELF可读字符串及 gzexe 静态解压流
+#
+# SEVERITY 级别:
+#   CRITICAL - 确认为已知格机木马或极高危格机载荷（计数 >=1 即判定 MALICIOUS）
+#   HIGH     - 高危破坏性行为特征（2 条 HIGH 或 1 条 HIGH + 2 条 MEDIUM 判定 MALICIOUS）
+#   MEDIUM   - 加壳/混淆/规避防护特征（单独命中记为 SUSPICIOUS 提醒人工复核）
+
+# ==================== 1. 已知格机木马精确 IOC ====================
+SHA256|CRITICAL|IOC_WANFENG_54_SH|e33fd9d050216f9ec5b1f8fa23fbf00bf0e571c0ab244dfa7a1a42a48fbee72f|已知格机+窃密木马：挽风清理5.4 外壳脚本
+SHA256|CRITICAL|IOC_WANFENG_54_ELF|cd61421759400ddab2039255ad07bc04a83cd95b1571709e41f3493665ae2687|已知格机+窃密木马：挽风清理5.4 原生ELF载荷
+SHA256|CRITICAL|IOC_GEJI_547_SH|1a4bcee161b69ab81517656f45897952c513db0964eb01e273b079e01ad97337|已知格机木马：格机_5.4.7 外壳脚本
+SHA256|CRITICAL|IOC_GEJI_547_ELF|a79697157f353c472db64bcb6d4b8caa9a3e07b63c367a5abe7cd8e28e8d962a|已知格机木马：格机_5.4.7 魔改UPX载荷
+
+# ==================== 2. 格机木马家族代码符号与标识 ====================
+REGEX|CRITICAL|FAM_GEJI_SYMBOLS|WipeAllDetected|WipePartitionTable|GejiReport::|CaesarUI::|wanfenggeji|挽风清理家族格机与窃密核心C++符号
+REGEX|CRITICAL|FAM_TUSI_WIPE|擦空分区表|未挂载分区擦除|破坏 .* 个关键分区|擦除 .* 个挂载分区|格机木马多阶段分区擦除日志特征
+
+# ==================== 3. 块设备与分区表直接破坏指令 ====================
+REGEX|CRITICAL|WIPE_DD_BLOCK|dd[[:space:]].*of=/dev/block/|使用 dd 直接覆写 /dev/block 块设备分区
+REGEX|CRITICAL|WIPE_BLKDISCARD_DEV|(blkdiscard|wipefs)[[:space:]].*/dev/block/|使用 blkdiscard/wipefs 擦除块设备分区
+REGEX|CRITICAL|WIPE_SGDISK_ZAP|(sgdisk|gdisk)[[:space:]].*(--zap|--zap-all|--clear)[[:space:]].*/dev/block/|抹除磁盘 GPT 分区表
+REGEX|CRITICAL|WIPE_REDIRECT_CRITICAL|>[[:space:]]*/dev/block/(sda|sdb|sdc|sdd|sde|sdf|mmcblk0|by-name/|bootdevice/by-name/|platform/.*/by-name/)(boot|init_boot|vendor_boot|vbmeta|dtbo|abl|xbl|preloader|lk|efs|nvram|nvdata|persist|modem|fsg|frp|super|userdata|metadata)?|重定向覆写核心底层块设备节点
+REGEX|HIGH|WIPE_MKFS_BLOCK|mkfs(\.[a-z0-9]+)?[[:space:]].*/dev/block/|对 /dev/block 分区执行格式化 mkfs
+
+# ==================== 4. 核心目录毁灭性删除或锁死（含 .sh 软格机专项特征） ====================
+REGEX|CRITICAL|FS_RM_ROOT|((busybox|toybox)[[:space:]]+)?rm[[:space:]]+((-[rRfF]+|-[rRfF][[:space:]]+-[rRfF])[[:space:]]+)+(/data(/\*?)?|/sdcard(/\*?)?|/storage/emulated/0(/\*?)?|/system(/\*?)?|/vendor(/\*?)?|/\*)([[:space:];&|]|$)|恶意 rm -rf 删除核心系统或用户数据根目录
+REGEX|HIGH|FS_RM_SOFT_BRICK_DIRS|((busybox|toybox)[[:space:]]+)?rm[[:space:]]+((-[rRfF]+|-[rRfF][[:space:]]+-[rRfF])[[:space:]]+)+(/data/adb(/\*?)?|/data/data(/\*?)?|/data/app(/\*?)?|/data/media(/0)?(/\*?)?)([[:space:];&|]|$)|恶意删除应用数据、Root模块或媒体目录(软格机)
+REGEX|HIGH|FS_FIND_WIPE_DIRS|find[[:space:]]+(/sdcard|/storage/emulated/0|/data/media(/0)?|/data/adb|/data/data|/data/app|/data)([[:space:]]+.*)?(-delete|-exec[[:space:]]+((busybox|toybox)[[:space:]]+)?rm[[:space:]])|使用 find -delete / -exec rm 递归清空核心目录(软格机)
+REGEX|HIGH|FS_CHMOD_000_ROOT|chmod[[:space:]]+(-R[[:space:]]+)?000+[[:space:]]+(/data(/\*?)?|/sdcard(/\*?)?|/storage/emulated(/0)?(/\*?)?|/system(/\*?)?|/data/adb(/\*?)?)([[:space:];&|]|$)|恶意 chmod 000 破坏核心目录权限
+REGEX|HIGH|SW_PM_MASS_WIPE|pm[[:space:]]+list[[:space:]]+packages.*\|.*(pm[[:space:]]+(uninstall|clear)|xargs.*pm[[:space:]]+(uninstall|clear))|批量卸载或清空全部应用数据(软格机)
+REGEX|HIGH|FS_SHRED_BLOCK|shred[[:space:]].*(/dev/block/|/sdcard(/\*?)?|/data/adb(/\*?)?)|使用 shred 粉碎块设备或核心目录数据
+
+# ==================== 5. 恶意恢复出厂设置与 BCB 劫持 ====================
+REGEX|CRITICAL|REC_WIPE_CMD|--wipe_data|--wipe_ab|--reason=MasterClear|写入 Recovery 强制恢复出厂设置参数
+REGEX|HIGH|REC_CACHE_COMMAND|/cache/recovery/command|操作 /cache/recovery/command 恢复指令文件
+REGEX|HIGH|REC_MASTER_CLEAR|android\.intent\.action\.MASTER_CLEAR|MasterClearReceiver|rebootWipeUserData|调用系统广播或接口触发恢复出厂设置
+REGEX|MEDIUM|REC_FORCE_REBOOT_MODE|(reboot[[:space:]]+(recovery|bootloader|edl|download)|setprop[[:space:]]+sys\.powerctl[[:space:]]+reboot,(recovery|bootloader|edl))|尝试强制重启进入 Recovery/EDL/Bootloader 模式
+
+# ==================== 6. 隐私窃取 + 投毒外传特征（伪装清理类木马常见） ====================
+REGEX|CRITICAL|STEAL_ALIPAY_WX_DB|com\.eg\.android\.AlipayGphone/(databases/alipayclient\.db|files/antkv)|读取支付宝核心实名与隐私数据库
+REGEX|HIGH|STEAL_WEBHOOK_EXFIL|(oapi\.dingtalk\.com/robot/send\?access_token=|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=)|内置钉钉或企业微信机器人 Webhook 外传通道
+
+# ==================== 7. 防护规避、加壳混淆与自解压投放器特征 ====================
+REGEX|MEDIUM|OBF_GZEXE_HEADER|^__ARCHIVE_BELOW__$|gztmpdir=.*mktemp|tail .* \| gzip -cd >|gzexe 自解压隐藏二进制投放器外壳
+REGEX|MEDIUM|OBF_TUSI_CLANG|TUSI-Obfuscator|KLEE_TUSI|使用 TUSI 混淆编译器编译的二进制
+REGEX|MEDIUM|OBF_UPX_PACKER|UPX!|\$Info: This file is packed with the UPX|UPX 加壳二进制载荷
+REGEX|MEDIUM|EVA_SETENFORCE_0|setenforce[[:space:]]+0|尝试关闭全局 SELinux 强制模式 (setenforce 0)
+REGEX|MEDIUM|EVA_OOM_IMMUNE|/proc/self/oom_score_adj.*-1000|将自身设为 OOM 免杀 (-1000) 常用于防强退锁屏格机程序
+REGEX|MEDIUM|EVA_TMP_SELF_EXEC|cp[[:space:]]+["']?\$0["']?[[:space:]]+.*(/data/local/tmp|/dev/)|复制自身到临时目录提权自启动并逃避取证
+REGEX|MEDIUM|OBF_BASE64_PIPE_SH|base64[[:space:]]+(-d|--decode).*\|[[:space:]]*(sh|ash|bash|eval)|Base64 解码后直接管道执行隐藏脚本载荷
+REGEX|MEDIUM|OBF_HEX_REV_PIPE_SH|(xxd[[:space:]]+-r|printf[[:space:]].*\\x[0-9a-fA-F]{2}|rev[[:space:]]*\|).*\|?[[:space:]]*(sh|ash|bash|eval)|十六进制/反转字符串解码后直接管道执行混淆脚本
+REGEX|MEDIUM|OBF_CURL_PIPE_SH|(curl|wget)[[:space:]].*\|[[:space:]]*(sh|ash|bash|su)|从远程下载脚本后直接管道执行在线载荷
+REGEX|MEDIUM|OBF_EVAL_CMD_SUB|eval[[:space:]]+["']?\$\((base64|echo|printf|cat|curl|wget|xxd)|使用 eval 动态执行编码/下载命令替换混淆载荷
+
+# ==================== 8. 定向反制 AntiWipe 防护自身特征 ====================
+REGEX|CRITICAL|ANTI_AW_DISABLE|antiwipe_disable|/data/adb/antiwipe/disable|尝试创建紧急禁用文件静默关闭 AntiWipe 防护
+REGEX|CRITICAL|ANTI_AW_SEPOLICY|ksud[[:space:]]+sepolicy[[:space:]]+(patch|apply).*permissive|尝试调用 ksud sepolicy 将受控域改回 permissive 绕过拦截
+REGEX|CRITICAL|ANTI_AW_KILL|(pkill|killall)[[:space:]].*antiwipe|kill.*antiwipe_ksu|kill.*antiwipe/lib/daemon\.sh|尝试强杀 AntiWipe 守护进程

@@ -1,0 +1,1467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>AntiWipe KSU v1.0</title>
+<style>
+  :root {
+    --bg: #0B0F17;
+    --card: #121826;
+    --line: rgba(255, 255, 255, 0.06);
+    --line-strong: rgba(255, 255, 255, 0.11);
+    --text: #F1F5F9;
+    --text-2: #CBD5E1;
+    --muted: #8492A6;
+    --green: #10B981;
+    --green-bg: rgba(16, 185, 129, 0.14);
+    --amber: #F59E0B;
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --red: #F43F5E;
+    --red-bg: rgba(244, 63, 94, 0.14);
+    --radius: 14px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --nav-h: 58px;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    min-height: 100vh;
+    overscroll-behavior-y: contain;
+  }
+
+  .mono {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Top Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: rgba(11, 15, 23, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.1px;
+  }
+  .brand-ver {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:active { background: rgba(255, 255, 255, 0.06); }
+  .spin svg { animation: awSpin 0.8s linear infinite; }
+  @keyframes awSpin { to { transform: rotate(360deg); } }
+
+  /* Main */
+  main {
+    max-width: 540px;
+    margin: 0 auto;
+    padding: 14px 14px calc(var(--nav-h) + 24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* Section Label (iOS Settings style) */
+  .sec-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 0 4px 7px;
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sec-label:first-child { margin-top: 0; }
+
+  /* Flat Grouped Card (NO nested boxed cards!) */
+  .group {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    margin-bottom: 12px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 15px;
+    border-bottom: 1px solid var(--line);
+    min-height: 48px;
+  }
+  .row:last-child { border-bottom: none; }
+  .row.tap { cursor: pointer; }
+  .row.tap:active { background: rgba(255, 255, 255, 0.03); }
+
+  .row-l {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .row-text { min-width: 0; flex: 1; }
+  .row-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-r {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .chev {
+    color: rgba(255, 255, 255, 0.25);
+    font-size: 16px;
+    line-height: 1;
+    font-weight: 400;
+  }
+
+  /* Status Dot */
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+  }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+  .dot.red   { background: var(--red); }
+
+  /* Minimal Hero */
+  .hero {
+    padding: 18px 16px 16px;
+  }
+  .hero-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .hero-shield {
+    width: 48px;
+    height: 48px;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--muted);
+  }
+  .hero-shield.green { background: var(--green-bg); color: var(--green); }
+  .hero-shield.amber { background: var(--amber-bg); color: var(--amber); }
+  .hero-shield.red   { background: var(--red-bg); color: var(--red); }
+
+  .hero-copy { min-width: 0; flex: 1; }
+  .hero-title {
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hero-meta {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .unlock-bar {
+    display: none;
+    margin-top: 12px;
+  }
+  .unlock-bar.show { display: block; }
+  .unlock-bar-row {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--amber);
+    margin-bottom: 5px;
+  }
+  .track {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    background: var(--amber);
+    border-radius: 999px;
+    transition: width 0.35s ease;
+  }
+
+  /* Buttons */
+  .hero-btns {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .btn-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .btn {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: opacity 0.15s, background 0.15s;
+  }
+  .btn:active { background: rgba(255, 255, 255, 0.09); }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn.green { background: var(--green-bg); color: var(--green); border-color: rgba(16, 185, 129, 0.3); }
+  .btn.amber { background: var(--amber-bg); color: var(--amber); border-color: rgba(245, 158, 11, 0.3); }
+  .btn.red   { background: var(--red-bg); color: var(--red); border-color: rgba(244, 63, 94, 0.32); }
+  .btn.sm    { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+
+  /* Single-line Alert Notice Banner */
+  .notice-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 11px 14px;
+    margin-bottom: 12px;
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+  .notice-bar.show { display: flex; }
+  .notice-bar:active { background: rgba(255, 255, 255, 0.03); }
+  .notice-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-2);
+    min-width: 0;
+    flex: 1;
+  }
+  .notice-time {
+    font-size: 11.5px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  /* Risk tag (ONLY for L3 Emergency Reboot) */
+  .risk-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--red-bg);
+    color: var(--red);
+    flex-shrink: 0;
+  }
+
+  /* iOS Switch */
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 26px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 20px;
+    height: 20px;
+    left: 3px;
+    top: 3px;
+    background: #FFFFFF;
+    border-radius: 50%;
+    transition: transform 0.2s ease;
+  }
+  .switch input:checked + .slider { background: var(--green); }
+  .switch.danger input:checked + .slider { background: var(--red); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+  .switch input:disabled + .slider { opacity: 0.4; cursor: not-allowed; }
+
+  /* Segmented Control */
+  .seg-wrap { padding: 13px 15px; }
+  .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 10px;
+    padding: 3px;
+  }
+  .seg-btn {
+    padding: 7px 6px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .seg-btn.active {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text);
+  }
+  .seg-btn:disabled { opacity: 0.4; }
+  .seg-note {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Accordion / Collapsible */
+  details.acc summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 13px 15px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  details.acc summary::-webkit-details-marker { display: none; }
+  details.acc[open] summary { border-bottom: 1px solid var(--line); }
+  details.acc[open] summary .chev { transform: rotate(90deg); display: inline-block; }
+  .acc-body { padding: 0; }
+  .acc-pad { padding: 12px 15px; font-size: 12.5px; color: var(--text-2); line-height: 1.55; }
+  .acc-pad p { margin-bottom: 8px; }
+  .acc-pad p:last-child { margin-bottom: 0; }
+  .path-item {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 4px 0;
+    word-break: break-all;
+  }
+
+  /* Inputs */
+  .pad-box { padding: 12px 14px; }
+  .input-row {
+    display: flex;
+    gap: 8px;
+  }
+  .input, .select {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    padding: 8px 10px;
+    color: var(--text);
+    font-size: 12.5px;
+    outline: none;
+    min-width: 0;
+  }
+  .input { flex: 1; }
+  .input:focus, .select:focus { border-color: rgba(255, 255, 255, 0.28); }
+
+  /* Audit Compact List (2 lines collapsed, click to expand) */
+  .filter-bar {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    scrollbar-width: none;
+  }
+  .filter-bar::-webkit-scrollbar { display: none; }
+  .chip {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: none;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .chip.active { background: rgba(255, 255, 255, 0.15); color: var(--text); }
+
+  .ev-row {
+    padding: 11px 15px;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+  }
+  .ev-row:last-child { border-bottom: none; }
+  .ev-row:active { background: rgba(255, 255, 255, 0.025); }
+  .ev-line1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ev-badge {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .ev-badge.green { color: var(--green); }
+  .ev-badge.amber { color: var(--amber); }
+  .ev-badge.red   { color: var(--red); }
+  .ev-time { font-size: 11.5px; color: var(--muted); }
+  .ev-cmd {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-2);
+    margin-top: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ev-detail {
+    display: none;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.55;
+    word-break: break-all;
+  }
+  .ev-row.open .ev-detail { display: block; }
+  .ev-row.open .ev-cmd { white-space: normal; word-break: break-all; }
+
+  .log-pre {
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    max-height: 320px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    line-height: 1.5;
+  }
+
+  .scan-res {
+    display: none;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .scan-res.show { display: block; }
+
+  .empty {
+    text-align: center;
+    padding: 22px 14px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+
+  /* Bottom Nav */
+  .bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: rgba(11, 15, 23, 0.94);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-top: 1px solid var(--line);
+    padding: 5px 8px calc(5px + env(safe-area-inset-bottom, 0px));
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .nav-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 4px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .nav-btn.active { color: var(--text); font-weight: 600; }
+
+  /* Console Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(0, 0, 0, 0.62);
+    display: none;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .drawer-backdrop.open { display: flex; }
+  .drawer {
+    width: 100%;
+    max-width: 540px;
+    background: var(--card);
+    border-top: 1px solid var(--line-strong);
+    border-radius: 16px 16px 0 0;
+    padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    max-height: 75vh;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .drawer-title { font-size: 14px; font-weight: 600; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%) translateY(14px);
+    z-index: 60;
+    background: #1E2536;
+    border: 1px solid var(--line-strong);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    opacity: 0;
+    pointer-events: none;
+    max-width: calc(100vw - 32px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: opacity 0.2s, transform 0.2s;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .text-green { color: var(--green); }
+  .text-amber { color: var(--amber); }
+  .text-red   { color: var(--red); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-title">AntiWipe</span>
+    <span class="brand-ver mono" id="topVer">v1.0</span>
+  </div>
+  <div class="top-actions">
+    <button class="icon-btn" title="终端输出" onclick="openDrawer()">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+    </button>
+    <button class="icon-btn" id="btnRefresh" title="刷新" onclick="refreshAll(true)">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+    </button>
+  </div>
+</header>
+
+<main>
+  <!-- ==================== TAB 1: 总览 ==================== -->
+  <section id="tab-overview" class="tab-panel active">
+    <div class="group hero">
+      <div class="hero-head">
+        <div class="hero-shield" id="heroShield">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        </div>
+        <div class="hero-copy">
+          <div class="hero-title" id="heroTitle">正在检测状态...</div>
+          <div class="hero-meta mono" id="heroMeta">连接运行环境中</div>
+        </div>
+      </div>
+
+      <div class="unlock-bar" id="unlockBar">
+        <div class="unlock-bar-row">
+          <span>维护解锁倒计时</span>
+          <span class="mono" id="unlockText">0s</span>
+        </div>
+        <div class="track"><div class="fill" id="unlockFill" style="width:0%"></div></div>
+      </div>
+
+      <div class="hero-btns">
+        <button class="btn green" id="btnHeroPrimary" onclick="handleHeroPrimary()">开启拦截</button>
+        <button class="btn" id="btnHeroSecondary" onclick="handleHeroSecondary()">解锁 5m</button>
+      </div>
+    </div>
+
+    <div class="notice-bar" id="recentNotice" onclick="switchTab('audit')">
+      <span class="dot red"></span>
+      <span class="notice-text" id="recentNoticeText">最近拦截</span>
+      <span class="notice-time mono" id="recentNoticeTime"></span>
+      <span class="chev">›</span>
+    </div>
+
+    <div class="sec-label">四层防线</div>
+    <div class="group">
+      <div class="row tap" onclick="switchTab('audit')">
+        <div class="row-l">
+          <span class="dot" id="dotL1"></span>
+          <div class="row-text"><div class="row-title">L1 内核硬锁</div></div>
+        </div>
+        <div class="row-r"><span class="mono" id="valL1">-</span><span class="chev">›</span></div>
+      </div>
+
+      <div class="row tap" onclick="switchTab('policy')">
+        <div class="row-l">
+          <span class="dot" id="dotL2"></span>
+          <div class="row-text"><div class="row-title">L2 守护与诱饵</div></div>
+        </div>
+        <div class="row-r"><span class="mono" id="valL2">-</span><span class="chev">›</span></div>
+      </div>
+
+      <div class="row tap" onclick="switchTab('audit')">
+        <div class="row-l">
+          <span class="dot" id="dotL3"></span>
+          <div class="row-text"><div class="row-title">L3 静态查杀</div></div>
+        </div>
+        <div class="row-r"><span class="mono" id="valL3">-</span><span class="chev">›</span></div>
+      </div>
+
+      <div class="row tap" onclick="switchTab('policy')">
+        <div class="row-l">
+          <span class="dot" id="dotL4"></span>
+          <div class="row-text"><div class="row-title">L4 命令防删</div></div>
+        </div>
+        <div class="row-r"><span id="valL4">-</span><span class="chev">›</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: 防线 ==================== -->
+  <section id="tab-policy" class="tab-panel">
+    <div class="sec-label">
+      <span>L4 命令防删包装器</span>
+      <span id="wrapStateText" style="font-weight:500">off</span>
+    </div>
+    <div class="group seg-wrap">
+      <div class="segmented" id="wrapSeg">
+        <button class="seg-btn" data-mode="off" onclick="setWrapperMode('off')">关闭</button>
+        <button class="seg-btn" data-mode="path" onclick="setWrapperMode('path')">仅 PATH</button>
+        <button class="seg-btn" data-mode="full" onclick="setWrapperMode('full')">全量 full</button>
+      </div>
+      <div class="seg-note" id="wrapHint">默认零挂载；全量模式可防被 /system/bin 遮蔽，需软重启。</div>
+    </div>
+
+    <div class="sec-label">核心防护策略</div>
+    <div class="group">
+      <div class="row">
+        <div class="row-text">
+          <div class="row-title">L2 违规进程强杀</div>
+          <div class="row-sub">拦截同时强杀恶意进程与父脚本</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sw_KILL_ON_VIOLATION" onchange="toggleConfig('KILL_ON_VIOLATION', this)"><span class="slider"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="row-text">
+          <div class="row-title">Canary 诱饵监测</div>
+          <div class="row-sub">诱饵毫秒监听并自动补种</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sw_CANARY_ENABLED" onchange="toggleConfig('CANARY_ENABLED', this)"><span class="slider"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="row-text">
+          <div class="row-title">封锁 SU 重启</div>
+          <div class="row-sub">禁止 SU 直接调用重启进 Recovery</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sw_BLOCK_SU_REBOOT" onchange="toggleConfig('BLOCK_SU_REBOOT', this, true)"><span class="slider"></span></label>
+      </div>
+
+      <div class="row">
+        <div class="row-text">
+          <div class="row-title">L3 紧急完整冷重启 <span class="risk-tag">丢临时Root</span></div>
+          <div class="row-sub">高危破坏时冷重启脱离临时 Root</div>
+        </div>
+        <label class="switch danger"><input type="checkbox" id="sw_EMERGENCY_REBOOT_ENABLED" onchange="toggleConfig('EMERGENCY_REBOOT_ENABLED', this)"><span class="slider"></span></label>
+      </div>
+    </div>
+
+    <div class="group">
+      <details class="acc">
+        <summary>
+          <span>更多高级策略</span>
+          <span class="chev">›</span>
+        </summary>
+        <div class="acc-body">
+          <div class="row">
+            <div class="row-text">
+              <div class="row-title">物理音量减键确认</div>
+              <div class="row-sub">解锁或降级时需按音量减键确认</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="sw_REQUIRE_HW_KEY_CONFIRM" onchange="toggleConfig('REQUIRE_HW_KEY_CONFIRM', this)"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <div class="row-title">严格数据区锁</div>
+              <div class="row-sub">保护关键系统包列表与密钥库</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="sw_STRICT_DATA_PROTECT" onchange="toggleConfig('STRICT_DATA_PROTECT', this, true)"><span class="slider"></span></label>
+          </div>
+          <div class="row">
+            <div class="row-text">
+              <div class="row-title">巡检下载目录脚本</div>
+              <div class="row-sub">后台扫描下载目录中的 .sh 文件</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="sw_SCAN_SDCARD_DOWNLOADS" onchange="toggleConfig('SCAN_SDCARD_DOWNLOADS', this)"><span class="slider"></span></label>
+          </div>
+          <div class="acc-pad" style="border-top:1px solid var(--line)">
+            <div style="font-size:12px;color:var(--muted);margin-bottom:4px">已布设诱饵路径 (<span class="mono" id="detCanaryCnt">0</span>)</div>
+            <div id="detCanaryList"><div class="path-item">暂无</div></div>
+            <div style="font-size:12px;color:var(--muted);margin:10px 0 4px">已排除块设备类型</div>
+            <div class="path-item" id="detExcludeList">loop_device</div>
+          </div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: 审计 ==================== -->
+  <section id="tab-audit" class="tab-panel">
+    <div class="group pad-box">
+      <div class="btn-3">
+        <button class="btn" onclick="runCmd(AW_BIN + ' selftest', false, '正在运行无害自检...', true)">无害自检</button>
+        <button class="btn" onclick="runCmd(AW_BIN + ' diag', false, '正在执行内核诊断...', true)">内核诊断</button>
+        <button class="btn" onclick="runCmd(AW_BIN + ' scan', false, '正在全量扫描模块与脚本...', true)">全量扫描</button>
+      </div>
+      <div class="input-row" style="margin-top:10px">
+        <input type="text" class="input mono" id="scanPathInput" placeholder="输入路径静态扫描，如 /sdcard/Download/a.sh">
+        <button class="btn sm" style="flex-shrink:0" onclick="scanCustomFile()">扫描</button>
+      </div>
+      <div class="scan-res" id="scanResultBox"></div>
+    </div>
+
+    <div class="sec-label">
+      <span>拦截与运行记录</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn sm" id="btnLogMode" onclick="toggleLogView()">运行日志</button>
+        <button class="btn red sm" id="btnClearLog" onclick="clearLogsPrompt()">清空</button>
+      </div>
+    </div>
+
+    <div class="group" id="jsonlViewWrap">
+      <div class="filter-bar" id="auditFilterBar">
+        <button class="chip active" data-cat="all" onclick="setAuditFilter('all')">全部</button>
+        <button class="chip" data-cat="l4" onclick="setAuditFilter('l4')">L4 拦截</button>
+        <button class="chip" data-cat="l1" onclick="setAuditFilter('l1')">L1 内核</button>
+        <button class="chip" data-cat="canary" onclick="setAuditFilter('canary')">Canary</button>
+        <button class="chip" data-cat="scan" onclick="setAuditFilter('scan')">模块扫描</button>
+      </div>
+      <div id="auditTimeline"><div class="empty">加载中...</div></div>
+    </div>
+
+    <div class="group" id="textLogWrap" style="display:none">
+      <pre class="log-pre" id="textLogOut">加载中...</pre>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: 白名单 ==================== -->
+  <section id="tab-rescue" class="tab-panel">
+    <div class="sec-label">
+      <span>扫描白名单</span>
+      <button class="btn sm" onclick="loadWhitelist()">刷新</button>
+    </div>
+    <div class="group">
+      <div id="wlContainer"><div class="empty">加载中...</div></div>
+      <div class="pad-box" style="border-top:1px solid var(--line)">
+        <div class="input-row">
+          <select class="select" id="wlType" style="width:86px;flex-shrink:0">
+            <option value="modid">模块</option>
+            <option value="sha256">SHA256</option>
+          </select>
+          <input type="text" class="input mono" id="wlInput" placeholder="输入模块 ID 或哈希">
+          <button class="btn sm" style="flex-shrink:0" onclick="addWhitelist()">添加</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="sec-label">急救与维护</div>
+    <div class="group">
+      <details class="acc">
+        <summary>
+          <span>锁 BL 临时 Root 救砖指南</span>
+          <span class="chev">›</span>
+        </summary>
+        <div class="acc-pad">
+          <p><b>1. 运行时解锁（需 Root）</b>：创建 <span class="mono">/data/adb/antiwipe/disable</span>，10 秒内自动解除保护锁。</p>
+          <p><b>2. 启动期免 Root 救砖</b>：放入 <span class="mono">/sdcard/antiwipe_disable</span> 后执行软重启，开机自动跳过上锁。</p>
+          <p><b>3. 硬重启 100% 归零</b>：零分区修改、无 sepolicy.rule，长按电源键硬重启即恢复原厂状态。</p>
+        </div>
+      </details>
+
+      <div class="row tap" onclick="runCmd(AW_BIN + ' daemon restart', true, '正在重启 L2 守护进程...', true)">
+        <div class="row-title">重启 L2 守护进程</div>
+        <span class="chev">›</span>
+      </div>
+
+      <div class="row tap" onclick="runCmd(AW_BIN + ' status', false, '正在读取完整终端状态...', true)">
+        <div class="row-title">查看完整终端状态</div>
+        <span class="chev">›</span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav class="bottom-nav" aria-label="主导航">
+  <button class="nav-btn active" data-tab="overview" onclick="switchTab('overview')">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    <span>总览</span>
+  </button>
+  <button class="nav-btn" data-tab="policy" onclick="switchTab('policy')">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+    <span>防线</span>
+  </button>
+  <button class="nav-btn" data-tab="audit" onclick="switchTab('audit')">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+    <span>审计</span>
+  </button>
+  <button class="nav-btn" data-tab="rescue" onclick="switchTab('rescue')">
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
+    <span>白名单</span>
+  </button>
+</nav>
+
+<div class="drawer-backdrop" id="drawerBackdrop" onclick="if(event.target===this)closeDrawer()">
+  <div class="drawer">
+    <div class="drawer-head">
+      <span class="drawer-title" id="drawerTitle">终端输出</span>
+      <div style="display:flex;gap:6px">
+        <button class="btn sm" onclick="copyConsole()">复制</button>
+        <button class="btn sm" onclick="closeDrawer()">关闭</button>
+      </div>
+    </div>
+    <pre class="log-pre" id="consoleOut">等待指令...</pre>
+  </div>
+</div>
+
+<div class="toast" id="toastEl"></div>
+
+<script>
+  const AW_BIN = '/data/adb/modules/antiwipe_ksu/bin/antiwipe';
+  let reqId = 0;
+  let isBusy = false;
+  let lastStatus = null;
+  let heroMode = 'unknown';
+  let allEvents = [];
+  let auditFilter = 'all';
+  let logViewMode = 'json';
+  let clearLogArmed = false;
+  let toastTimer = null;
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function shQuote(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toastEl');
+    el.textContent = msg;
+    el.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  }
+
+  function openDrawer(title) {
+    if (title) document.getElementById('drawerTitle').textContent = title;
+    document.getElementById('drawerBackdrop').classList.add('open');
+  }
+  function closeDrawer() {
+    document.getElementById('drawerBackdrop').classList.remove('open');
+  }
+
+  function copyConsole() {
+    const txt = document.getElementById('consoleOut').textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(() => showToast('已复制')).catch(() => showToast('复制失败'));
+    } else {
+      showToast('当前环境不支持复制');
+    }
+  }
+
+  function formatUptime(sec) {
+    const s = parseInt(sec, 10) || 0;
+    if (s < 60) return s + 's';
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return d + 'd ' + h + 'h';
+    if (h > 0) return h + 'h ' + m + 'm';
+    return m + 'm';
+  }
+
+  function shortTime(ts) {
+    if (!ts) return '';
+    const s = String(ts).replace('T', ' ');
+    return s.length >= 16 ? s.slice(11, 16) : s;
+  }
+
+  function ksuExec(cmd) {
+    return new Promise((resolve) => {
+      if (typeof ksu !== 'undefined' && typeof ksu.exec === 'function') {
+        const cbName = '__aw_cb_' + (++reqId) + '_' + Date.now();
+        window[cbName] = (errno, stdout, stderr) => {
+          delete window[cbName];
+          resolve({ errno, stdout: stdout || '', stderr: stderr || '' });
+        };
+        ksu.exec(cmd, '{}', cbName);
+      } else {
+        resolve({ errno: 1, stdout: '', stderr: '请在 KernelSU / SukiSU 管理器内打开本页面。' });
+      }
+    });
+  }
+
+  function setInteractiveDisabled(disabled) {
+    const els = document.querySelectorAll('button.btn, button.seg-btn, .switch input');
+    for (let i = 0; i < els.length; i++) els[i].disabled = disabled;
+  }
+
+  function switchTab(tabId) {
+    const panels = document.querySelectorAll('.tab-panel');
+    for (let i = 0; i < panels.length; i++) panels[i].classList.remove('active');
+    const target = document.getElementById('tab-' + tabId);
+    if (target) target.classList.add('active');
+
+    const navs = document.querySelectorAll('.nav-btn');
+    for (let i = 0; i < navs.length; i++) {
+      navs[i].classList.toggle('active', navs[i].getAttribute('data-tab') === tabId);
+    }
+    if (tabId === 'audit') loadAuditLogs();
+    if (tabId === 'rescue') loadWhitelist();
+  }
+
+  async function runCmd(cmd, doRefresh, pendingMsg, showConsole) {
+    if (isBusy) return null;
+    isBusy = true;
+    setInteractiveDisabled(true);
+    const out = document.getElementById('consoleOut');
+    if (showConsole) openDrawer('终端输出');
+    out.textContent = (pendingMsg ? pendingMsg + '\n\n' : '') + '$ ' + cmd + '\n执行中...';
+
+    try {
+      const res = await ksuExec(cmd);
+      out.textContent = (res.stdout + (res.stderr ? '\n' + res.stderr : '')).trim() || '(执行完成)';
+      showToast(res.errno === 0 ? '已完成' : ('操作未完成 (rc=' + res.errno + ')'));
+      if (doRefresh) await refreshStatus(true);
+      return res;
+    } finally {
+      isBusy = false;
+      setInteractiveDisabled(false);
+    }
+  }
+
+  function renderStatus(s) {
+    lastStatus = s;
+    if (s.version) document.getElementById('topVer').textContent = s.version;
+
+    const st = s.active_state || 'unknown';
+    const rem = parseInt(s.unlock_remaining, 10) || 0;
+    const dStr = s.daemon || 'stopped';
+    const dRun = dStr.indexOf('running') === 0;
+    const sBlocked = (s.sentinel === 'blocked');
+    const wm = s.wrapper_mode || 'off';
+
+    const shield = document.getElementById('heroShield');
+    const title = document.getElementById('heroTitle');
+    const meta = document.getElementById('heroMeta');
+    const btnP = document.getElementById('btnHeroPrimary');
+    const btnS = document.getElementById('btnHeroSecondary');
+    const uBar = document.getElementById('unlockBar');
+
+    const lcMap = { cold_boot: '冷重启', soft_reboot: '软重启', hot_restart: '热启动' };
+    meta.textContent = (s.global_selinux || '-') + ' · ' + (s.variant || 'KSU') + ' (' + (s.root_domain || 'su') + ') · ' + (lcMap[s.lifecycle] || '已启动') + ' · 运行 ' + formatUptime(s.uptime_sec);
+
+    shield.className = 'hero-shield';
+
+    // 真实状态联动：
+    //   1) 若 L4 full 已开启但尚未软重启挂载 (full_pending)，优先以橙色盾牌醒目提示「请软重启使 L4 生效」；
+    //   2) 仅当 enforce + 哨兵 EACCES 阻断 + daemon running 且无待生效挂载时才亮绿盾「防护运行中」
+    if (rem > 0 || st === 'unlocked') {
+      heroMode = 'unlocked';
+      shield.classList.add('amber');
+      title.textContent = '临时维护解锁中';
+      btnP.className = 'btn green';
+      btnP.textContent = '立即恢复上锁';
+      btnS.className = 'btn';
+      btnS.textContent = '切观察模式';
+    } else if (wm === 'full_pending') {
+      heroMode = (st === 'enforce' && sBlocked && dRun) ? 'healthy_enforce' : (st === 'audit' && dRun ? 'healthy_audit' : 'degraded');
+      shield.classList.add('amber');
+      title.textContent = '请软重启使 L4 生效';
+      if (heroMode === 'healthy_enforce') {
+        btnP.className = 'btn';
+        btnP.textContent = '切观察模式';
+        btnS.className = 'btn amber';
+        btnS.textContent = '解锁 5m';
+      } else if (heroMode === 'healthy_audit') {
+        btnP.className = 'btn green';
+        btnP.textContent = '开启强制拦截';
+        btnS.className = 'btn';
+        btnS.textContent = '解锁 5m';
+      } else {
+        btnP.className = 'btn amber';
+        btnP.textContent = '一键拉起守护与锁';
+        btnS.className = 'btn';
+        btnS.textContent = '内核诊断';
+      }
+    } else if (st === 'enforce' && sBlocked && dRun) {
+      heroMode = 'healthy_enforce';
+      shield.classList.add('green');
+      title.textContent = '防护运行中';
+      btnP.className = 'btn';
+      btnP.textContent = '切观察模式';
+      btnS.className = 'btn amber';
+      btnS.textContent = '解锁 5m';
+    } else if (st === 'audit' && dRun) {
+      heroMode = 'healthy_audit';
+      shield.classList.add('amber');
+      title.textContent = '观察模式（纯检测）';
+      btnP.className = 'btn green';
+      btnP.textContent = '开启强制拦截';
+      btnS.className = 'btn';
+      btnS.textContent = '解锁 5m';
+    } else {
+      heroMode = 'degraded';
+      const severe = (s.config_mode === 'enforce' || st === 'enforce' || st === 'enforce_unverified');
+      shield.classList.add(severe ? 'red' : 'amber');
+      const reason = (!sBlocked && !dRun) ? 'L1/L2 异常' : (!dRun ? 'L2 守护已停' : 'L1 哨兵未阻断');
+      title.textContent = '防护未就绪（' + reason + '）';
+      btnP.className = severe ? 'btn red' : 'btn amber';
+      btnP.textContent = '一键拉起守护与锁';
+      btnS.className = 'btn';
+      btnS.textContent = '内核诊断';
+    }
+
+    if (rem > 0) {
+      uBar.classList.add('show');
+      document.getElementById('unlockText').textContent = rem + 's';
+      document.getElementById('unlockFill').style.width = Math.max(2, Math.min(100, Math.round((rem / 300) * 100))) + '%';
+    } else {
+      uBar.classList.remove('show');
+    }
+
+    // 4-Row Defense Matrix
+    document.getElementById('dotL1').className = 'dot ' + (sBlocked ? 'green' : (st === 'audit' ? 'amber' : 'red'));
+    document.getElementById('valL1').textContent = sBlocked ? ((s.protected_blk_types || 0) + ' 类已锁') : (st === 'audit' ? '观察中' : '未阻断');
+
+    document.getElementById('dotL2').className = 'dot ' + (dRun ? 'green' : 'red');
+    const engShort = (s.canary_engine || 'poll').replace('busybox_', '').replace('sys_', '');
+    document.getElementById('valL2').textContent = dRun
+      ? (s.canary_enabled === '1' ? ((s.canary_count || 0) + ' 处 · ' + engShort) : '守护运行中')
+      : '已停止';
+
+    const aCnt = parseInt(s.alert_count, 10) || 0;
+    document.getElementById('dotL3').className = 'dot ' + (aCnt > 0 ? 'amber' : 'green');
+    document.getElementById('valL3').textContent = aCnt > 0 ? (aCnt + ' 条记录') : '正常';
+
+    const d4 = document.getElementById('dotL4');
+    const v4 = document.getElementById('valL4');
+    if (wm === 'full_active') { d4.className = 'dot green'; v4.textContent = 'full 已挂载'; }
+    else if (wm === 'full_pending') { d4.className = 'dot amber'; v4.textContent = '待软重启'; }
+    else if (wm === 'path') { d4.className = 'dot amber'; v4.textContent = '仅 PATH'; }
+    else { d4.className = 'dot'; v4.textContent = '未开启'; }
+
+    // Tab 2 Toggles
+    const swMap = {
+      KILL_ON_VIOLATION: s.kill_on_violation === '1',
+      CANARY_ENABLED: s.canary_enabled === '1',
+      BLOCK_SU_REBOOT: s.block_su_reboot === '1',
+      EMERGENCY_REBOOT_ENABLED: s.emergency_reboot === '1',
+      STRICT_DATA_PROTECT: s.strict_data === '1',
+      SCAN_SDCARD_DOWNLOADS: s.scan_sdcard_downloads === '1',
+      REQUIRE_HW_KEY_CONFIRM: s.hw_key_confirm !== '0'
+    };
+    Object.keys(swMap).forEach((k) => {
+      const el = document.getElementById('sw_' + k);
+      if (el) el.checked = swMap[k];
+    });
+
+    // Tab 2 L4 Segmented
+    const segMode = (wm === 'full_active' || wm === 'full_pending') ? 'full' : wm;
+    const segBtns = document.querySelectorAll('#wrapSeg .seg-btn');
+    for (let i = 0; i < segBtns.length; i++) {
+      segBtns[i].classList.toggle('active', segBtns[i].getAttribute('data-mode') === segMode);
+    }
+    const wt = document.getElementById('wrapStateText');
+    const wh = document.getElementById('wrapHint');
+    if (wm === 'full_active') {
+      wt.className = 'text-green'; wt.textContent = '已挂载生效';
+      wh.textContent = '已生效命令：' + (s.wrapped_sys_cmds || 'rm,chmod,dd');
+    } else if (wm === 'full_pending') {
+      wt.className = 'text-amber'; wt.textContent = '待软重启';
+      wh.textContent = '请在管理器执行一次软重启以挂载 /system/bin。';
+    } else if (wm === 'path') {
+      wt.className = 'text-amber'; wt.textContent = '仅 PATH';
+      wh.textContent = '零挂载立即生效，但可能被 /system/bin 遮蔽。';
+    } else {
+      wt.className = ''; wt.textContent = '未开启';
+      wh.textContent = '当前零挂载；推荐切至全量 full 并软重启防 rm 软格机。';
+    }
+
+    // Tab 2 Details
+    const cPaths = (s.canary_paths || '').split(',').filter(Boolean);
+    document.getElementById('detCanaryCnt').textContent = cPaths.length;
+    document.getElementById('detCanaryList').innerHTML = cPaths.length
+      ? cPaths.map((p) => '<div class="path-item">' + escHtml(p) + '</div>').join('')
+      : '<div class="path-item">暂无</div>';
+    document.getElementById('detExcludeList').textContent = (s.exclude_blk_types || 'loop_device');
+  }
+
+  function handleHeroPrimary() {
+    if (heroMode === 'degraded') {
+      runCmd(AW_BIN + ' daemon restart && ' + AW_BIN + ' lock', true, '正在拉起守护进程并重新上锁...', true);
+    } else if (heroMode === 'unlocked') {
+      runCmd(AW_BIN + ' lock', true, '正在恢复保护锁...', true);
+    } else if (heroMode === 'healthy_enforce') {
+      const needKey = !lastStatus || lastStatus.hw_key_confirm !== '0';
+      runCmd(AW_BIN + ' audit', true, needKey ? '请在 10 秒内按下机身【音量减】键确认切为观察模式...' : '正在切换观察模式...', true);
+    } else {
+      runCmd(AW_BIN + ' enforce', true, '正在开启强制拦截模式...', true);
+    }
+  }
+
+  function handleHeroSecondary() {
+    if (heroMode === 'degraded') {
+      runCmd(AW_BIN + ' diag', false, '正在执行内核诊断...', true);
+    } else if (heroMode === 'unlocked') {
+      runCmd(AW_BIN + ' audit', true, '正在切换观察模式...', true);
+    } else {
+      const needKey = !lastStatus || lastStatus.hw_key_confirm !== '0';
+      runCmd(AW_BIN + ' unlock 300', true, needKey ? '请在 10 秒内按下机身【音量减】键确认解锁 5 分钟...' : '正在开启临时解锁...', true);
+    }
+  }
+
+  async function refreshStatus(force) {
+    if (!force && (document.hidden || isBusy)) return;
+    const btn = document.getElementById('btnRefresh');
+    if (force) btn.classList.add('spin');
+    try {
+      const res = await ksuExec(AW_BIN + ' status --json');
+      if (res.errno === 0 && res.stdout) {
+        renderStatus(JSON.parse(res.stdout.trim()));
+      } else if (force) {
+        document.getElementById('heroTitle').textContent = '请在管理器内打开';
+        document.getElementById('heroMeta').textContent = '未检测到 KernelSU WebUI Bridge';
+      }
+    } catch (e) {
+      if (force) showToast('状态读取失败');
+    } finally {
+      btn.classList.remove('spin');
+    }
+  }
+
+  async function refreshAll(force) {
+    await refreshStatus(force);
+    await loadAuditLogs();
+  }
+
+  async function toggleConfig(key, checkbox, needRelock) {
+    const val = checkbox.checked ? '1' : '0';
+    const inEnforce = lastStatus && (lastStatus.active_state === 'enforce' || lastStatus.active_state === 'enforce_no_sentinel');
+    const sensitive = ['REQUIRE_HW_KEY_CONFIRM', 'CANARY_ENABLED', 'BLOCK_SU_REBOOT', 'EMERGENCY_REBOOT_ENABLED'].indexOf(key) !== -1;
+    const needKey = inEnforce && sensitive && (!lastStatus || lastStatus.hw_key_confirm !== '0');
+    const msg = needKey ? '请在 10 秒内按下机身【音量减】键确认修改...' : '正在保存策略...';
+    const cmd = AW_BIN + ' config set ' + key + ' ' + val + (needRelock && inEnforce ? (' && ' + AW_BIN + ' lock') : '');
+    const res = await runCmd(cmd, true, msg, needKey);
+    if (!res || res.errno !== 0) checkbox.checked = !checkbox.checked;
+  }
+
+  function setWrapperMode(mode) {
+    const inEnforce = lastStatus && (lastStatus.active_state === 'enforce' || lastStatus.active_state === 'enforce_no_sentinel');
+    const needKey = mode === 'off' && inEnforce && (!lastStatus || lastStatus.hw_key_confirm !== '0');
+    runCmd(AW_BIN + ' wrapper ' + mode, true, needKey ? '请在 10 秒内按下机身【音量减】键确认关闭...' : '正在切换 L4 模式...', true);
+  }
+
+  function formatEventCN(ev) {
+    const t = (ev.event || '').toUpperCase();
+    if (t.indexOf('WRAPPER') !== -1) return { cat: 'l4', cls: 'red', label: t.indexOf('AUDIT') !== -1 ? 'L4 观察' : 'L4 拦截' };
+    if (t.indexOf('CANARY') !== -1) return { cat: 'canary', cls: 'amber', label: 'Canary 告警' };
+    if (t.indexOf('MALICIOUS') !== -1) return { cat: 'scan', cls: 'red', label: '高危模块/脚本' };
+    if (t.indexOf('SETENFORCE') !== -1) return { cat: 'l1', cls: 'red', label: '防关闭 SELinux' };
+    if (t.indexOf('TAMPER') !== -1) return { cat: 'l1', cls: 'red', label: '防篡改重锁' };
+    if (t.indexOf('REBOOT') !== -1) return { cat: 'l1', cls: 'amber', label: '重启拦截/响应' };
+    return { cat: 'l1', cls: 'red', label: '内核阻断' };
+  }
+
+  function formatActionCN(act) {
+    const a = String(act || '');
+    if (a.indexOf('rejected_by_wrapper') !== -1) return '已被 L4 拒绝执行';
+    if (a.indexOf('blocked_and_killed') !== -1 || a.indexOf('tier2_killed') !== -1) return '已阻断并强杀进程';
+    if (a.indexOf('blocked_by_kernel') !== -1) return '已被内核阻断';
+    if (a.indexOf('auto_disabled') !== -1 || a.indexOf('chmod_0644') !== -1) return '已自动禁用';
+    if (a.indexOf('auto_relocked') !== -1) return '已自动重新上锁';
+    if (a.indexOf('tier3_full_reboot') !== -1) return '触发紧急完整重启';
+    if (a.indexOf('audit') !== -1 || a.indexOf('observed') !== -1) return '观察模式仅记录';
+    return a || '已记录';
+  }
+
+  function renderAuditLists() {
+    // Overview single-line notice
+    const notice = document.getElementById('recentNotice');
+    if (allEvents.length > 0) {
+      const top = allEvents[0];
+      const info = formatEventCN(top);
+      const summary = top.chain && top.chain !== 'watchdog' ? top.chain : (top.target || '-');
+      document.getElementById('recentNoticeText').textContent = '最近' + info.label + '：' + summary;
+      document.getElementById('recentNoticeTime').textContent = shortTime(top.time);
+      notice.classList.add('show');
+    } else {
+      notice.classList.remove('show');
+    }
+
+    // Audit compact expandable list
+    const tl = document.getElementById('auditTimeline');
+    const filtered = auditFilter === 'all' ? allEvents : allEvents.filter((ev) => formatEventCN(ev).cat === auditFilter);
+    if (!filtered.length) {
+      tl.innerHTML = '<div class="empty">暂无记录</div>';
+      return;
+    }
+    tl.innerHTML = filtered.map((ev) => {
+      const info = formatEventCN(ev);
+      const line2 = ev.chain && ev.chain !== 'watchdog' ? ev.chain : (ev.target || '-');
+      return '<div class="ev-row" onclick="this.classList.toggle(\'open\')">'
+        + '<div class="ev-line1">'
+        +   '<span class="ev-badge ' + info.cls + '">' + escHtml(info.label) + '</span>'
+        +   '<span class="ev-time mono">' + escHtml(shortTime(ev.time)) + '</span>'
+        + '</div>'
+        + '<div class="ev-cmd">' + escHtml(line2) + '</div>'
+        + '<div class="ev-detail">'
+        +   '<div>处理结果：' + escHtml(formatActionCN(ev.action)) + '</div>'
+        +   '<div class="mono">PID: ' + escHtml(ev.pid || '?') + ' · UID: ' + escHtml(ev.uid || '0') + ' · 模式: ' + escHtml(ev.mode || '-') + '</div>'
+        +   '<div>目标路径：<span class="mono">' + escHtml(ev.target || '-') + '</span></div>'
+        +   (ev.detail ? '<div>详情：' + escHtml(ev.detail) + '</div>' : '')
+        + '</div>'
+        + '</div>';
+    }).join('');
+  }
+
+  function setAuditFilter(cat) {
+    auditFilter = cat;
+    const chips = document.querySelectorAll('#auditFilterBar .chip');
+    for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('active', chips[i].getAttribute('data-cat') === cat);
+    renderAuditLists();
+  }
+
+  async function loadAuditLogs() {
+    if (logViewMode === 'json') {
+      const res = await ksuExec(AW_BIN + ' log json 60');
+      const parsed = [];
+      if (res.errno === 0 && res.stdout) {
+        const lines = res.stdout.trim().split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const ln = lines[i].trim();
+          if (!ln || ln[0] !== '{') continue;
+          try { parsed.push(JSON.parse(ln)); } catch (e) {}
+        }
+      }
+      allEvents = parsed;
+      renderAuditLists();
+    } else {
+      const res = await ksuExec(AW_BIN + ' log 50');
+      document.getElementById('textLogOut').textContent = (res.stdout || res.stderr || '暂无运行日志').trim();
+    }
+  }
+
+  function toggleLogView() {
+    logViewMode = (logViewMode === 'json') ? 'text' : 'json';
+    document.getElementById('jsonlViewWrap').style.display = (logViewMode === 'json') ? 'block' : 'none';
+    document.getElementById('textLogWrap').style.display = (logViewMode === 'text') ? 'block' : 'none';
+    document.getElementById('btnLogMode').textContent = (logViewMode === 'json') ? '运行日志' : '取证列表';
+    loadAuditLogs();
+  }
+
+  async function clearLogsPrompt() {
+    const btn = document.getElementById('btnClearLog');
+    if (!clearLogArmed) {
+      clearLogArmed = true;
+      btn.textContent = '确认清空';
+      showToast('再次点击以清空日志');
+      setTimeout(() => { clearLogArmed = false; btn.textContent = '清空'; }, 4000);
+      return;
+    }
+    clearLogArmed = false;
+    btn.textContent = '清空';
+    await runCmd(AW_BIN + ' log clear', true, '正在清空日志...', false);
+    await loadAuditLogs();
+  }
+
+  async function scanCustomFile() {
+    const path = (document.getElementById('scanPathInput').value || '').trim();
+    if (!path) { showToast('请输入文件路径'); return; }
+    const box = document.getElementById('scanResultBox');
+    box.classList.add('show');
+    box.textContent = '正在扫描...';
+    const res = await ksuExec(AW_BIN + ' scan ' + shQuote(path));
+    const txt = (res.stdout + (res.stderr ? '\n' + res.stderr : '')).trim();
+    const lines = txt.split('\n');
+    let sha = '-', verdict = 'UNKNOWN', detail = txt;
+    lines.forEach((l) => {
+      if (l.indexOf('SHA256:') === 0) sha = l.slice(7).trim();
+      if (l.indexOf('判定:') === 0) verdict = l.slice(3).trim();
+      if (l.indexOf('详情:') === 0) detail = l.slice(3).trim();
+    });
+    const vCls = (verdict === 'CLEAN' || verdict === 'WHITELISTED') ? 'text-green' : (verdict === 'SUSPICIOUS' ? 'text-amber' : 'text-red');
+    box.innerHTML =
+      '<div style="display:flex;justify-content:space-between;margin-bottom:4px"><span>扫描结论</span><b class="' + vCls + '">' + escHtml(verdict) + '</b></div>'
+      + '<div class="path-item">SHA256: ' + escHtml(sha) + '</div>'
+      + '<div style="color:var(--muted);margin-top:3px">' + escHtml(detail) + '</div>';
+  }
+
+  async function loadWhitelist() {
+    const res = await ksuExec(AW_BIN + ' whitelist list');
+    const box = document.getElementById('wlContainer');
+    if (res.errno !== 0) { box.innerHTML = '<div class="empty">无法读取白名单</div>'; return; }
+    const items = (res.stdout || '').split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l && l[0] !== '#' && (l.indexOf('modid:') === 0 || l.indexOf('sha256:') === 0));
+    if (!items.length) { box.innerHTML = '<div class="empty">白名单为空</div>'; return; }
+
+    box.innerHTML = items.map((line) => {
+      const idx = line.indexOf(':');
+      const kind = line.slice(0, idx);
+      const val = line.slice(idx + 1);
+      const locked = (kind === 'modid' && val === 'antiwipe_ksu');
+      return '<div class="row">'
+        + '<div class="row-text">'
+        +   '<div class="row-title mono">' + escHtml(val) + '</div>'
+        +   '<div class="row-sub">' + (kind === 'modid' ? '模块 ID' : '文件 SHA256') + '</div>'
+        + '</div>'
+        + (locked
+            ? '<span style="font-size:12px;color:var(--muted)">内置</span>'
+            : '<button class="btn red sm" onclick="removeWhitelist(' + JSON.stringify(val) + ')">移除</button>')
+        + '</div>';
+    }).join('');
+  }
+
+  async function addWhitelist() {
+    const kind = document.getElementById('wlType').value;
+    const val = (document.getElementById('wlInput').value || '').trim();
+    if (!val) { showToast('请输入内容'); return; }
+    const sub = (kind === 'modid') ? 'add-mod' : 'add-sha256';
+    const inEnforce = lastStatus && (lastStatus.active_state === 'enforce' || lastStatus.active_state === 'enforce_no_sentinel');
+    const needKey = inEnforce && (!lastStatus || lastStatus.hw_key_confirm !== '0');
+    const res = await runCmd(AW_BIN + ' whitelist ' + sub + ' ' + shQuote(val), false, needKey ? '请在 10 秒内按下机身【音量减】键确认...' : '正在添加...', needKey);
+    if (res && res.errno === 0) {
+      document.getElementById('wlInput').value = '';
+      await loadWhitelist();
+    }
+  }
+
+  async function removeWhitelist(val) {
+    await runCmd(AW_BIN + ' whitelist del ' + shQuote(val), false, '正在移除...', false);
+    await loadWhitelist();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !isBusy) refreshStatus(false);
+  });
+
+  refreshAll(true);
+  setInterval(() => refreshStatus(false), 5000);
+</script>
+</body>
+</html>

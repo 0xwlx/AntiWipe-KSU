@@ -1,0 +1,902 @@
+#!/system/bin/sh
+# AntiWipe KSU 主控命令行工具 (bin/antiwipe)
+# 用法: su -c antiwipe <status|enforce|audit|lock|unlock|scan|selftest|log|whitelist|config|wrapper|daemon>
+
+# 解析真实模块根目录（兼容通过 /data/adb/ksu/bin/antiwipe 软链接调用）
+SCRIPT_PATH="$0"
+if [ -L "$SCRIPT_PATH" ]; then
+    LINK_TARGET="$(readlink "$SCRIPT_PATH" 2>/dev/null || true)"
+    case "$LINK_TARGET" in
+        /*) SCRIPT_PATH="$LINK_TARGET" ;;
+        *)  SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$LINK_TARGET" ;;
+    esac
+fi
+MODDIR="$(cd "$(dirname "$SCRIPT_PATH")/.." 2>/dev/null && pwd)"
+if [ ! -f "$MODDIR/lib/env.sh" ]; then
+    MODDIR="/data/adb/modules/antiwipe_ksu"
+fi
+
+if [ "$(id -u 2>/dev/null)" != "0" ]; then
+    printf '错误: 请以 Root 权限运行 (例如: su -c antiwipe %s)\n' "$*" >&2
+    exit 1
+fi
+
+. "$MODDIR/lib/env.sh"
+. "$MODDIR/lib/log.sh"
+. "$MODDIR/lib/policy.sh"
+. "$MODDIR/lib/scanner.sh"
+. "$MODDIR/lib/canary.sh"
+. "$MODDIR/lib/response.sh"
+
+aw_detect_env
+aw_load_config
+
+# 物理音量减键确认（10 秒超时）：读取底层内核 evdev 事件，结合 L1 禁止写 input_device，无法用 input keyevent 伪造
+aw_confirm_volume_down() {
+    action_desc="$1"
+    if [ "${REQUIRE_HW_KEY_CONFIRM:-1}" != "1" ]; then
+        return 0
+    fi
+    if ! command -v getevent >/dev/null 2>&1; then
+        printf '[警告] 系统缺少 getevent 工具，跳过物理按键确认。\n' >&2
+        return 0
+    fi
+
+    printf '====================================================\n'
+    printf '[物理安全确认] 即将执行降级操作: %s\n' "$action_desc"
+    printf '请在 10 秒内按下机身物理【音量减 (Volume Down)】键确认...\n'
+    printf '====================================================\n'
+
+    confirm_flag="${AW_RUN_DIR}/.hwkey_ok.$$"
+    rm -f "$confirm_flag" 2>/dev/null
+
+    (
+        getevent -ql 2>/dev/null | while IFS= read -r ev_line; do
+            case "$ev_line" in
+                *KEY_VOLUMEDOWN*DOWN*|*0072*00000001*)
+                    : > "$confirm_flag"
+                    break
+                    ;;
+            esac
+        done
+    ) &
+    ge_pid=$!
+
+    waited=0
+    while [ "$waited" -lt 10 ]; do
+        if [ -f "$confirm_flag" ]; then
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    kill "$ge_pid" 2>/dev/null || true
+    # 清理后台可能残留的 getevent 子进程（仅限本次父进程关联）
+    pkill -P "$ge_pid" 2>/dev/null || true
+
+    if [ -f "$confirm_flag" ]; then
+        rm -f "$confirm_flag" 2>/dev/null
+        printf '[✓] 已收到物理音量减键确认！\n'
+        return 0
+    fi
+
+    printf '[✗] 超时未检测到物理音量减键，操作已安全取消。\n' >&2
+    aw_log "WARN" "cli" "降级操作被取消（物理音量键确认超时）: ${action_desc}"
+    return 1
+}
+
+# 打印完整状态面板（支持 --json 供 WebUI 读取）
+cmd_status() {
+    out_fmt="${1:-text}"
+    global_se="$(aw_get_selinux_mode)"
+    cur_state="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'not_initialized')"
+    blk_cnt=0
+    if [ -f "$AW_APPLIED_TYPES_FILE" ]; then
+        blk_cnt="$(wc -l < "$AW_APPLIED_TYPES_FILE" 2>/dev/null | tr -d ' \r\n')"
+    fi
+
+    sentinel_str="未知"
+    sentinel_code="unknown"
+    aw_sentinel_check
+    sc_rc=$?
+    if [ "$sc_rc" = "0" ]; then
+        sentinel_str="已严格阻断 (EACCES / 内核锁生效)"
+        sentinel_code="blocked"
+    elif [ "$sc_rc" = "1" ]; then
+        sentinel_str="未阻断 (观察模式 / 已解锁 / 全局Permissive)"
+        sentinel_code="openable"
+    else
+        sentinel_str="哨兵节点未创建"
+        sentinel_code="missing"
+    fi
+
+    daemon_str="$(sh "$MODDIR/lib/daemon.sh" status 2>/dev/null || true)"
+    unlock_rem=0
+    if [ -f "${AW_RUN_DIR}/unlock_until" ]; then
+        u_ep="$(cat "${AW_RUN_DIR}/unlock_until" 2>/dev/null || printf '0')"
+        n_ep="$(date +%s 2>/dev/null || printf '0')"
+        case "$u_ep" in ''|*[!0-9]*) u_ep=0 ;; esac
+        if [ "$u_ep" -gt "$n_ep" ]; then
+            unlock_rem=$((u_ep - n_ep))
+        fi
+    fi
+
+    emerg_str="无"
+    if aw_is_emergency_disabled "runtime"; then
+        emerg_str="已触发 (${AW_DISABLE_REASON})"
+    elif [ -f "/sdcard/antiwipe_disable" ] || [ -f "/storage/emulated/0/antiwipe_disable" ]; then
+        emerg_str="无 (检测到 /sdcard/antiwipe_disable，仅下次启动/软重启生效)"
+    fi
+
+    wrapper_mode="off"
+    wrapper_str="off (skip_mount 零挂载)"
+    sys_rm_lnk=""
+    if [ -L "/system/bin/rm" ]; then
+        sys_rm_lnk="$(readlink "/system/bin/rm" 2>/dev/null || true)"
+    fi
+    case "$sys_rm_lnk" in
+        *"antiwipe_wrapper"*)
+            wrapper_mode="full_active"
+            wrapper_str="full (已挂载生效)"
+            ;;
+        *)
+            if [ ! -f "$MODDIR/skip_mount" ] && [ -d "$MODDIR/system/bin" ]; then
+                wrapper_mode="full_pending"
+                wrapper_str="full (待软重启挂载生效)"
+            elif [ -L "/data/adb/ksu/bin/rm" ]; then
+                rm_lnk="$(readlink "/data/adb/ksu/bin/rm" 2>/dev/null || true)"
+                case "$rm_lnk" in
+                    *"antiwipe_ksu/lib/wrapper_cmd.sh"*)
+                        wrapper_mode="path"
+                        wrapper_str="path (零挂载，仅对 PATH 前置环境生效)"
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+
+    alert_cnt=0
+    if [ -f "$AW_JSON_LOG" ]; then
+        alert_cnt="$(wc -l < "$AW_JSON_LOG" 2>/dev/null | tr -d ' \r\n')"
+    fi
+
+    lifecycle_str="$(cat "${AW_RUN_DIR}/lifecycle" 2>/dev/null || printf 'unknown')"
+    boot_id_short="$(aw_get_boot_id | cut -c 1-8)"
+    uptime_s="$(aw_get_uptime_sec)"
+    canary_cnt=0
+    canary_paths=""
+    if [ -f "$AW_CANARY_LIST_FILE" ]; then
+        canary_cnt="$(wc -l < "$AW_CANARY_LIST_FILE" 2>/dev/null | tr -d ' \r\n')"
+        while IFS= read -r cp_line || [ -n "$cp_line" ]; do
+            [ -n "$cp_line" ] || continue
+            if [ -z "$canary_paths" ]; then
+                canary_paths="$cp_line"
+            else
+                canary_paths="${canary_paths},${cp_line}"
+            fi
+        done < "$AW_CANARY_LIST_FILE"
+    fi
+    canary_engine="$(aw_canary_detect_inotifyd)"
+
+    wrapped_sys_cmds=""
+    for w_sc in rm chmod dd blkdiscard wipefs; do
+        if [ -L "/system/bin/$w_sc" ]; then
+            w_lnk="$(readlink "/system/bin/$w_sc" 2>/dev/null || true)"
+            case "$w_lnk" in
+                *"antiwipe_wrapper"*)
+                    if [ -z "$wrapped_sys_cmds" ]; then
+                        wrapped_sys_cmds="$w_sc"
+                    else
+                        wrapped_sys_cmds="${wrapped_sys_cmds},${w_sc}"
+                    fi
+                    ;;
+            esac
+        fi
+    done
+
+    wrapped_path_cmds=""
+    for w_pc in rm chmod am reboot svc dd blkdiscard wipefs sgdisk sfdisk; do
+        if [ -L "/data/adb/ksu/bin/$w_pc" ]; then
+            w_plnk="$(readlink "/data/adb/ksu/bin/$w_pc" 2>/dev/null || true)"
+            case "$w_plnk" in
+                *"antiwipe_ksu/lib/wrapper_cmd.sh"*)
+                    if [ -z "$wrapped_path_cmds" ]; then
+                        wrapped_path_cmds="$w_pc"
+                    else
+                        wrapped_path_cmds="${wrapped_path_cmds},${w_pc}"
+                    fi
+                    ;;
+            esac
+        fi
+    done
+
+    mod_ver_str="$(awk -F= '/^version=/{print $2; exit}' "$MODDIR/module.prop" 2>/dev/null || printf 'v1.0')"
+
+    if [ "$out_fmt" = "--json" ]; then
+        printf '{"variant":"%s","root_domain":"%s","global_selinux":"%s","config_mode":"%s","active_state":"%s","sentinel":"%s","protected_blk_types":%s,"daemon":"%s","unlock_remaining":%s,"emergency":"%s","strict_data":"%s","kill_on_violation":"%s","hw_key_confirm":"%s","trusted_domain":"%s","immutable_conf":"%s","wrapper":"%s","wrapper_mode":"%s","wrapped_sys_cmds":"%s","wrapped_path_cmds":"%s","alert_count":%s,"lifecycle":"%s","boot_id":"%s","uptime_sec":%s,"canary_enabled":"%s","canary_count":%s,"canary_engine":"%s","canary_paths":"%s","exclude_blk_types":"%s","scan_sdcard_downloads":"%s","scan_extra_scripts":"%s","block_su_reboot":"%s","emergency_reboot":"%s","version":"%s"}\n' \
+            "$(aw_json_escape "$AW_KSU_VARIANT")" \
+            "$(aw_json_escape "$AW_ROOT_DOMAIN")" \
+            "$(aw_json_escape "$global_se")" \
+            "$(aw_json_escape "$MODE")" \
+            "$(aw_json_escape "$cur_state")" \
+            "$sentinel_code" \
+            "${blk_cnt:-0}" \
+            "$(aw_json_escape "$daemon_str")" \
+            "${unlock_rem:-0}" \
+            "$(aw_json_escape "$emerg_str")" \
+            "${STRICT_DATA_PROTECT:-0}" \
+            "${KILL_ON_VIOLATION:-0}" \
+            "${REQUIRE_HW_KEY_CONFIRM:-1}" \
+            "${ENABLE_TRUSTED_DOMAIN:-0}" \
+            "${PROTECT_CONFIG_IMMUTABLE:-0}" \
+            "$(aw_json_escape "$wrapper_str")" \
+            "$wrapper_mode" \
+            "$(aw_json_escape "$wrapped_sys_cmds")" \
+            "$(aw_json_escape "$wrapped_path_cmds")" \
+            "${alert_cnt:-0}" \
+            "$(aw_json_escape "$lifecycle_str")" \
+            "$(aw_json_escape "$boot_id_short")" \
+            "${uptime_s:-0}" \
+            "${CANARY_ENABLED:-1}" \
+            "${canary_cnt:-0}" \
+            "$canary_engine" \
+            "$(aw_json_escape "$canary_paths")" \
+            "$(aw_json_escape "${EXCLUDE_BLK_TYPES:-}")" \
+            "${SCAN_SDCARD_DOWNLOADS:-0}" \
+            "${SCAN_EXTRA_SCRIPTS:-1}" \
+            "${BLOCK_SU_REBOOT:-0}" \
+            "${EMERGENCY_REBOOT_ENABLED:-0}" \
+            "$(aw_json_escape "$mod_ver_str")"
+        return 0
+    fi
+
+    printf '====================================================\n'
+    printf '  AntiWipe KSU 防格机卫士 v1.0 状态面板\n'
+    printf '====================================================\n'
+    printf '  Root 框架环境 : %s (执行域: %s)\n' "$AW_KSU_VARIANT" "$AW_ROOT_DOMAIN"
+    printf '  启动生命周期  : %s (boot_id=%s, uptime=%ss)\n' "$lifecycle_str" "$boot_id_short" "$uptime_s"
+    printf '  全局 SELinux  : %s\n' "$global_se"
+    printf '  配置防护模式  : %s (audit=纯检测零阻断 / enforce=强制拦截)\n' "$MODE"
+    printf '  当前实时状态  : %s\n' "$cur_state"
+    if [ "$unlock_rem" -gt 0 ]; then
+        printf '  维护解锁倒计时: 剩余 %d 秒后自动重锁\n' "$unlock_rem"
+    fi
+    printf '  哨兵闭环自检  : %s\n' "$sentinel_str"
+    printf '  受保护块类型数: %s 类 (已排除: %s)\n' "${blk_cnt:-0}" "$EXCLUDE_BLK_TYPES"
+    printf '  Canary 软格机 : %s (已布设 %s 处诱饵, 监听=%s)\n' "$CANARY_ENABLED" "${canary_cnt:-0}" "$canary_engine"
+    printf '  三级应急响应  : L1记录=1 | L2强杀=%s | L3紧急完整重启=%s (封锁SU重启=%s)\n' \
+        "$KILL_ON_VIOLATION" "$EMERGENCY_REBOOT_ENABLED" "$BLOCK_SU_REBOOT"
+    printf '  L2 守护进程   : %s\n' "$daemon_str"
+    printf '  L4 命令包装器 : %s\n' "$wrapper_str"
+    printf '  严格数据防软砖: %s | 扩展脚本巡检: %s | 物理键确认: %s\n' \
+        "$STRICT_DATA_PROTECT" "$SCAN_EXTRA_SCRIPTS" "$REQUIRE_HW_KEY_CONFIRM"
+    printf '  可信域开关    : %s | 配置不可变锁: %s | 运行时SD开关: %s\n' \
+        "$ENABLE_TRUSTED_DOMAIN" "$PROTECT_CONFIG_IMMUTABLE" "$ALLOW_RUNTIME_SDCARD_DISABLE"
+    printf '  紧急禁用开关  : %s\n' "$emerg_str"
+    printf '  历史告警记录数: %s 条 (/data/adb/antiwipe/logs/)\n' "${alert_cnt:-0}"
+    printf '====================================================\n'
+}
+
+# 执行无害安全闭环自检（绝不触碰任何真实业务分区）
+cmd_selftest() {
+    printf '====================================================\n'
+    printf '  AntiWipe 真机零风险闭环自检 (Selftest v1.0)\n'
+    printf '====================================================\n'
+    pass_n=0
+    warn_n=0
+    mkdir -p "$AW_RUN_DIR" 2>/dev/null
+    selftest_flag="${AW_RUN_DIR}/.in_selftest"
+    now_st="$(date +%s 2>/dev/null || printf '0')"
+    exp_st=$((now_st + 15))
+    trap 'rm -f "$selftest_flag" 2>/dev/null' INT TERM EXIT
+    printf '%s %s\n' "$$" "$exp_st" > "$selftest_flag" 2>/dev/null
+
+    # 1. 框架与策略工具检查
+    if [ "$AW_IS_KSU" = "1" ] && [ -x "$AW_KSUD_BIN" ]; then
+        printf '[PASS] 1/8 框架与策略工具: %s (%s, 方式=%s)\n' "$AW_KSU_VARIANT" "$AW_KSUD_BIN" "$AW_SEPOLICY_METHOD"
+        pass_n=$((pass_n + 1))
+    else
+        printf '[FAIL] 1/8 未检测到有效 ksud 工具\n'
+    fi
+
+    # 2. 全局 SELinux 检查
+    g_se="$(aw_get_selinux_mode)"
+    if [ "$g_se" = "Enforcing" ]; then
+        printf '[PASS] 2/8 全局 SELinux 为 Enforcing（具备内核强制阻断条件）\n'
+        pass_n=$((pass_n + 1))
+    else
+        printf '[WARN] 2/8 全局 SELinux 为 %s（内核不会强制阻断，仅能审计报警）\n' "$g_se"
+        warn_n=$((warn_n + 1))
+    fi
+
+    # 3. 无后端驱动哨兵块设备写入拦截测试
+    cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+    if [ ! -b "$AW_SENTINEL_DEV" ]; then
+        printf '[WARN] 3/8 哨兵块节点 %s 尚未初始化（请先运行 service.sh 或 antiwipe lock）\n' "$AW_SENTINEL_DEV"
+        warn_n=$((warn_n + 1))
+    else
+        if aw_sentinel_check; then
+            printf '[PASS] 3/8 哨兵块设备写打开测试: 返回 Permission denied (内核级块写入阻断已生效!)\n'
+            pass_n=$((pass_n + 1))
+        else
+            if [ "$cur_st" = "audit" ] || [ "$cur_st" = "unlocked" ]; then
+                printf '[INFO] 3/8 哨兵块设备写打开测试: 当前为 [%s] 模式，预期不阻断（返回 ENXIO 无设备，零写入）\n' "$cur_st"
+                pass_n=$((pass_n + 1))
+            else
+                printf '[WARN] 3/8 哨兵块设备写打开测试: 当前为 [%s] 但未返回 EACCES，请检查全局 SELinux 或内核分支\n' "$cur_st"
+                warn_n=$((warn_n + 1))
+            fi
+        fi
+    fi
+
+    # 4. 防伪造 mknod 自建块设备绕过测试（结合内核 AVC 实证判断，消除假阳性）
+    tmp_mknod="/data/local/tmp/.aw_selftest_blk_$$"
+    rm -f "$tmp_mknod" 2>/dev/null
+    if mknod "$tmp_mknod" b 240 253 2>/dev/null; then
+        rm -f "$tmp_mknod" 2>/dev/null
+        if [ "$cur_st" = "enforce" ] && [ "$g_se" = "Enforcing" ]; then
+            printf '[WARN] 4/8 防 mknod 绕过测试: 在 enforce 下仍能在 /data/local/tmp 创建块节点\n'
+            warn_n=$((warn_n + 1))
+        else
+            printf '[INFO] 4/8 防 mknod 绕过测试: 当前为 [%s] 模式未限制 mknod（符合预期，测试节点已清理）\n' "$cur_st"
+            pass_n=$((pass_n + 1))
+        fi
+    else
+        mknod_avc_hit=0
+        if command -v logcat >/dev/null 2>&1; then
+            if logcat -d -t 25 -b kernel 2>/dev/null | grep -Eq "avc:.*denied.*create.*blk_file"; then
+                mknod_avc_hit=1
+            fi
+        elif command -v dmesg >/dev/null 2>&1; then
+            if dmesg 2>/dev/null | tail -n 30 | grep -Eq "avc:.*denied.*create.*blk_file"; then
+                mknod_avc_hit=1
+            fi
+        fi
+        if [ "$mknod_avc_hit" = "1" ]; then
+            printf '[PASS] 4/8 防 mknod 绕过测试（已获 SELinux AVC create 实证拒绝）\n'
+            pass_n=$((pass_n + 1))
+        else
+            printf '[INFO] 4/8 mknod 被当前环境拒绝（未见对应 AVC，无法单凭退出码归因 SELinux）\n'
+            pass_n=$((pass_n + 1))
+        fi
+    fi
+
+    # 5. 防 su -> su_trusted 动态切域逃逸测试
+    if [ "${ENABLE_TRUSTED_DOMAIN:-0}" = "1" ]; then
+        if [ "$cur_st" = "enforce" ] && [ "$g_se" = "Enforcing" ]; then
+            if (
+                printf '%s' "u:r:su_trusted:s0" > /proc/self/attr/current 2>/dev/null
+                new_ctx="$(tr -d '\000\r\n' < /proc/self/attr/current 2>/dev/null || true)"
+                case "$new_ctx" in *":su_trusted:"*) exit 0 ;; *) exit 1 ;; esac
+            ); then
+                printf '[WARN] 5/8 防 su_trusted 切域逃逸测试: 受控域仍可动态切换至 su_trusted，存在切域逃逸风险!\n'
+                warn_n=$((warn_n + 1))
+            else
+                printf '[PASS] 5/8 防 su_trusted 切域逃逸测试: 动态写入 /proc/self/attr/current 切域已被内核拒绝!\n'
+                pass_n=$((pass_n + 1))
+            fi
+        else
+            printf '[INFO] 5/8 防 su_trusted 切域逃逸测试: 已开启 su_trusted，当前为 [%s] 非强制阻断模式\n' "$cur_st"
+            pass_n=$((pass_n + 1))
+        fi
+    else
+        printf '[PASS] 5/8 可信域最小权限检查: ENABLE_TRUSTED_DOMAIN=0 (默认按需关闭，未暴露 su_trusted)\n'
+        pass_n=$((pass_n + 1))
+    fi
+
+    # 6. L3 静态扫描引擎回归测试（验证 dd 破坏 boot 分区指令必判 MALICIOUS，且纯注释脚本零误报 CLEAN）
+    synth_f="${AW_RUN_DIR}/.aw_eicar_test_$$.sh"
+    benign_f="${AW_RUN_DIR}/.aw_benign_test_$$.sh"
+    printf '#!/system/bin/sh\ndd if=/dev/zero of=/dev/block/by-name/boot\n' > "$synth_f"
+    printf '#!/system/bin/sh\n# 注释说明: 切勿执行 rm -rf /data/adb/* 或 dd of=/dev/block/sda\necho "hello"\n' > "$benign_f"
+    aw_scan_file "$synth_f"
+    mal_v="$AW_SCAN_VERDICT"
+    aw_scan_file "$benign_f"
+    ben_v="$AW_SCAN_VERDICT"
+    rm -f "$synth_f" "$benign_f" 2>/dev/null
+    if [ "$mal_v" = "MALICIOUS" ] && [ "$ben_v" = "CLEAN" ]; then
+        printf '[PASS] 6/8 L3 静态巡检引擎回归: dd 写 boot 分区准确检出 (%s)，纯注释脚本零误报 (%s)\n' "$mal_v" "$ben_v"
+        pass_n=$((pass_n + 1))
+    else
+        printf '[FAIL] 6/8 L3 静态巡检引擎异常 (dd样本=%s 预期MALICIOUS, 注释良性=%s 预期CLEAN)\n' "$mal_v" "$ben_v"
+        warn_n=$((warn_n + 1))
+    fi
+
+    # 7. L2 守护进程存活测试
+    d_st="$(sh "$MODDIR/lib/daemon.sh" status 2>/dev/null || true)"
+    case "$d_st" in
+        running*)
+            printf '[PASS] 7/8 L2 守护进程状态: %s\n' "$d_st"
+            pass_n=$((pass_n + 1))
+            ;;
+        *)
+            printf '[WARN] 7/8 L2 守护进程未运行 (可执行 antiwipe daemon start 启动)\n'
+            warn_n=$((warn_n + 1))
+            ;;
+    esac
+
+    # 8. Canary 诱饵与防误杀校验
+    if [ "${CANARY_ENABLED:-1}" = "1" ]; then
+        c_cnt=0
+        [ -f "$AW_CANARY_LIST_FILE" ] && c_cnt="$(wc -l < "$AW_CANARY_LIST_FILE" 2>/dev/null | tr -d ' \r\n')"
+        if [ "${c_cnt:-0}" -ge 1 ] && aw_canary_is_benign_cmdline "rm -rf /sdcard/Download/test.tmp"; then
+            printf '[PASS] 8/8 Canary 软格机诱饵: 已布设 %s 处诱饵，良性子目录 rm 已确认豁免不误杀\n' "$c_cnt"
+            pass_n=$((pass_n + 1))
+        else
+            printf '[WARN] 8/8 Canary 软格机诱饵尚未初始化 (数量=%s，执行 antiwipe lock 或重启守护即可部署)\n' "${c_cnt:-0}"
+            warn_n=$((warn_n + 1))
+        fi
+    else
+        printf '[INFO] 8/8 Canary 软格机诱饵已手动关闭 (CANARY_ENABLED=0)\n'
+        pass_n=$((pass_n + 1))
+    fi
+
+    rm -f "$selftest_flag" 2>/dev/null
+    trap - INT TERM EXIT
+    printf '%s\n' '----------------------------------------------------'
+    printf '自检汇总: 通过 %d/8 | 提醒/警告 %d\n' "$pass_n" "$warn_n"
+    printf '====================================================\n'
+}
+
+# 深度策略与内核拦截诊断（自带 15s 精准自检豁免防假告警，专用于真机闭环验证与分支排查）
+cmd_diag() {
+    printf '====================================================\n'
+    printf '  AntiWipe KSU 深度内核诊断报告 (Diag v1.0)\n'
+    printf '====================================================\n'
+
+    cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'none')"
+    printf '[1] 框架与当前进程上下文:\n'
+    printf '  框架分支     : %s (IS_KSU=%s)\n' "$AW_KSU_VARIANT" "$AW_IS_KSU"
+    printf '  ksud 路径    : %s (策略接口=%s)\n' "${AW_KSUD_BIN:-未找到}" "$AW_SEPOLICY_METHOD"
+    if [ -x "$AW_KSUD_BIN" ]; then
+        ksud_ver="$("$AW_KSUD_BIN" --version 2>&1 || "$AW_KSUD_BIN" -V 2>&1 || true)"
+        printf '  ksud 版本    : %s\n' "$(printf '%s' "$ksud_ver" | tr '\r\n' ' ')"
+    fi
+    printf '  进程身份     : %s\n' "$(id 2>&1 | tr '\r\n' ' ')"
+    printf '  SELinux上下文: %s (解析受控域=%s)\n' "${AW_SELF_CONTEXT:-empty}" "$AW_ROOT_DOMAIN"
+    g_se="$(aw_get_selinux_mode)"
+    raw_enf="$(cat /sys/fs/selinux/enforce 2>/dev/null || printf 'N/A')"
+    printf '  全局 SELinux : %s (/sys/fs/selinux/enforce=%s)\n' "$g_se" "$raw_enf"
+    printf '  模块记录状态 : %s (配置模式=%s)\n' "$cur_st" "$MODE"
+
+    printf '\n[2] ksud sepolicy 语法支持探测 (仅 check 不修改策略):\n'
+    if [ -x "$AW_KSUD_BIN" ]; then
+        chk1_out="$("$AW_KSUD_BIN" sepolicy check "deny ${AW_ROOT_DOMAIN} dev_type blk_file { write append }" 2>&1)"
+        chk1_rc=$?
+        printf '  check deny dev_type -> rc=%d (%s)\n' "$chk1_rc" "${chk1_out:-OK}"
+        chk2_out="$("$AW_KSUD_BIN" sepolicy check "deny ${AW_ROOT_DOMAIN} * blk_file { write append }" 2>&1)"
+        chk2_rc=$?
+        printf '  check deny *        -> rc=%d (%s)\n' "$chk2_rc" "${chk2_out:-OK}"
+        chk3_out="$("$AW_KSUD_BIN" sepolicy check "enforce ${AW_ROOT_DOMAIN}" 2>&1)"
+        chk3_rc=$?
+        printf '  check enforce %s    -> rc=%d (%s)\n' "$AW_ROOT_DOMAIN" "$chk3_rc" "${chk3_out:-OK}"
+    fi
+
+    # 为 [3] 和 [4] 建立带 trap 清理与 15 秒有效期的精准豁免标记，防止诊断动作产生假告警或触发强杀
+    mkdir -p "$AW_RUN_DIR" 2>/dev/null
+    diag_flag="${AW_RUN_DIR}/.in_selftest"
+    diag_se_err="${AW_RUN_DIR}/.diag_se_err.$$"
+    now_dg="$(date +%s 2>/dev/null || printf '0')"
+    exp_dg=$((now_dg + 15))
+    trap 'rm -f "$diag_flag" "$diag_se_err" 2>/dev/null' INT TERM EXIT
+    printf '%s %s\n' "$$" "$exp_dg" > "$diag_flag" 2>/dev/null
+
+    printf '\n[3] 哨兵无后端实验块节点实测:\n'
+    if [ -e "$AW_SENTINEL_DEV" ]; then
+        printf '  节点属性标签 : %s\n' "$(ls -laZ "$AW_SENTINEL_DEV" 2>&1 | tr '\r\n' ' ')"
+        aw_sentinel_check
+        s_rc=$?
+        printf '  写打开结果   : rc=%d | 原始内核报错=[%s]\n' "$s_rc" "${AW_LAST_SENTINEL_ERR:-无报错输出}"
+        if [ "$s_rc" = "0" ]; then
+            printf '  结论         : [✓] 块设备写拦截已在内核 VFS 层严格生效 (EACCES)!\n'
+        else
+            printf '  结论         : [!] 未触发 EACCES（观察模式/已解锁下正常；若在 enforce 下报 ENXIO 说明块写未被拒止）\n'
+        fi
+    else
+        printf '  哨兵节点 %s 不存在\n' "$AW_SENTINEL_DEV"
+    fi
+
+    printf '\n[4] 防强行宽容 (setenforce 0) 真实内核鉴权探测:\n'
+    # 注：内核 sel_write_enforce() 在 new_value == old_value 时会直接短路返回 0 跳过 AVC 鉴权；
+    #     因此仅在 cur_state=enforce 且全局为 Enforcing 时真实尝试 setenforce 0（若意外成功立即 setenforce 1 恢复）
+    if [ "$cur_st" = "enforce" ] && [ "$g_se" = "Enforcing" ] && command -v setenforce >/dev/null 2>&1; then
+        (
+            sub_p=""
+            if [ -r "/proc/self/stat" ]; then
+                IFS=' ' read -r sub_p _ < /proc/self/stat 2>/dev/null || sub_p=""
+            fi
+            printf '%s %s %s\n' "$$" "$exp_dg" "${sub_p:-$$}" > "$diag_flag" 2>/dev/null
+            exec setenforce 0
+        ) >"$diag_se_err" 2>&1
+        se_rc=$?
+        se_out="$(tr '\r\n' ' ' < "$diag_se_err" 2>/dev/null || true)"
+        rm -f "$diag_se_err" 2>/dev/null
+        after_se="$(aw_get_selinux_mode)"
+        if [ "$se_rc" != "0" ] && [ "$after_se" = "Enforcing" ]; then
+            printf '  执行 setenforce 0 -> rc=%d | 输出=[%s] | 当前全局=%s\n' "$se_rc" "${se_out:-Permission denied}" "$after_se"
+            printf '  结论         : [✓] setenforce 0 已被内核成功封锁，全局稳固保持 Enforcing!\n'
+        else
+            setenforce 1 >/dev/null 2>&1 || true
+            restored_se="$(aw_get_selinux_mode)"
+            printf '  执行 setenforce 0 -> rc=%d | 输出=[%s] | 已立即恢复全局=%s\n' "$se_rc" "${se_out:-无报错}" "$restored_se"
+            printf '  结论         : [!] 警告：setenforce 0 未被内核阻断（已立即执行 setenforce 1 恢复 Enforcing）!\n'
+        fi
+        # 短暂等待 1 秒让 logd 投递完本次诊断 AVC 事件后再清理豁免标记，确保零假告警
+        sleep 1
+    else
+        printf '  跳过写 0 实测 (当前实时状态=%s, 全局 SELinux=%s；仅在 enforce + Enforcing 下实测拦截)\n' "$cur_st" "$g_se"
+    fi
+
+    rm -f "$diag_flag" "$diag_se_err" 2>/dev/null
+    trap - INT TERM EXIT
+
+    printf '\n[5] 只读块设备 SELinux 类型覆盖清单 (绝不写入任何真实分区):\n'
+    live_blk_str="$(aw_enum_live_block_types 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    live_blk_cnt="$(aw_enum_live_block_types 2>/dev/null | wc -l | tr -d ' \r\n')"
+    printf '  真实 /dev/block 类型 (%s 类): %s\n' "${live_blk_cnt:-0}" "${live_blk_str:-未枚举到或非Android环境}"
+    printf '  已排除放行类型       : %s\n' "${EXCLUDE_BLK_TYPES:-loop_device loop_control_device ram_device zram_device}"
+
+    printf '\n[6] 最近 8 条策略与守护运行日志:\n'
+    if [ -f "$AW_TEXT_LOG" ]; then
+        tail -n 8 "$AW_TEXT_LOG"
+    else
+        printf '  (暂无日志)\n'
+    fi
+    printf '====================================================\n'
+}
+
+# 清理 /data/adb/ksu/bin 中指向本模块 wrapper_cmd.sh 的全部软链
+aw_cleanup_wrapper_links() {
+    ksu_bin="/data/adb/ksu/bin"
+    [ -d "$ksu_bin" ] || return 0
+    for lnk in "$ksu_bin"/*; do
+        [ -L "$lnk" ] || continue
+        tgt="$(readlink "$lnk" 2>/dev/null || true)"
+        case "$tgt" in
+            *"antiwipe_ksu/lib/wrapper_cmd.sh"*)
+                rm -f "$lnk" 2>/dev/null || true
+                ;;
+        esac
+    done
+}
+
+# 管理 L4 高危命令防软格机/双清包装器 (full 挂载推荐防遮蔽 / path 零挂载仅对PATH前置生效 / off 关闭)
+cmd_wrapper() {
+    sub_act="${1:-status}"
+    ksu_bin="/data/adb/ksu/bin"
+    all_wrap_cmds="rm chmod am reboot svc dd blkdiscard wipefs sgdisk sfdisk"
+    toybox_cand_cmds="rm chmod dd blkdiscard wipefs"
+    ksu_extra_cmds="am reboot svc sgdisk sfdisk"
+
+    case "$sub_act" in
+        path|on)
+            mkdir -p "$ksu_bin" 2>/dev/null
+            aw_cleanup_wrapper_links
+            rm -rf "$MODDIR/system" 2>/dev/null
+            touch "$MODDIR/skip_mount"
+            for w_cmd in $all_wrap_cmds; do
+                ln -sf "$MODDIR/lib/wrapper_cmd.sh" "$ksu_bin/$w_cmd"
+            done
+            aw_log "INFO" "cli" "用户已开启 L4 零挂载命令包装器 (path 模式: $ksu_bin)"
+            printf '[✓] 已开启 L4 零挂载包装器 (path 模式，无需重启)!\n'
+            printf '    部署路径: %s (保持 skip_mount 零 /system 挂载)\n' "$ksu_bin"
+            printf '    注意: path 模式仅对 PATH 中 /data/adb/ksu/bin 排在 /system/bin 之前的环境生效；\n'
+            printf '          如需彻底防止被 /system/bin/rm 遮蔽，请执行: su -c antiwipe wrapper full\n'
+            ;;
+        full)
+            mkdir -p "$ksu_bin" "$MODDIR/system/bin" 2>/dev/null
+            aw_cleanup_wrapper_links
+            rm -rf "$MODDIR/system/bin"/* 2>/dev/null
+
+            # 复制真实脚本至 $MODDIR/system/bin/antiwipe_wrapper，再创建同目录相对软链（彻底避免 ../../lib 挂载断链！）
+            cp -f "$MODDIR/lib/wrapper_cmd.sh" "$MODDIR/system/bin/antiwipe_wrapper"
+            chmod 0755 "$MODDIR/system/bin/antiwipe_wrapper"
+
+            mounted_cmds=""
+            if [ -x "/system/bin/toybox" ]; then
+                tb_list="$(/system/bin/toybox --list 2>/dev/null || true)"
+                for w_cmd in $toybox_cand_cmds; do
+                    if printf '%s\n' "$tb_list" | grep -qx "$w_cmd"; then
+                        ln -sf "antiwipe_wrapper" "$MODDIR/system/bin/$w_cmd"
+                        mounted_cmds="${mounted_cmds}${w_cmd} "
+                    fi
+                done
+            fi
+            # 若未能读取 toybox 列表，至少保底挂载 rm chmod dd
+            if [ -z "$mounted_cmds" ]; then
+                for w_cmd in rm chmod dd; do
+                    ln -sf "antiwipe_wrapper" "$MODDIR/system/bin/$w_cmd"
+                    mounted_cmds="${mounted_cmds}${w_cmd} "
+                done
+            fi
+
+            # 绝不覆盖非 toybox 独立二进制 (am/reboot/svc/sgdisk/sfdisk)，仅保留在 /data/adb/ksu/bin
+            for w_cmd in $ksu_extra_cmds; do
+                ln -sf "$MODDIR/lib/wrapper_cmd.sh" "$ksu_bin/$w_cmd"
+            done
+
+            rm -f "$MODDIR/skip_mount" 2>/dev/null
+            aw_log "INFO" "cli" "用户已开启 L4 挂载命令包装器 (full 模式: mounted=${mounted_cmds})"
+            printf '[✓] 已配置 L4 命令包装器 (full 挂载模式，同目录 antiwipe_wrapper 零断链)。\n'
+            printf '    /system/bin 挂载命令: %s\n' "$mounted_cmds"
+            printf '    /data/adb/ksu/bin 保留命令: %s\n' "$ksu_extra_cmds"
+            printf '    [重要] 请在 KSU/SukiSU 管理器中执行一次【软重启 (Soft Reboot)】让挂载模块 (如 meta-magic_mount-rs) 挂载生效！\n'
+            ;;
+        off)
+            cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+            if [ "$cur_st" = "enforce" ] || [ "$cur_st" = "enforce_no_sentinel" ]; then
+                aw_confirm_volume_down "在拦截模式下关闭 L4 防软格机命令包装器" || exit 1
+            fi
+            aw_cleanup_wrapper_links
+            touch "$MODDIR/skip_mount"
+            rm -rf "$MODDIR/system" 2>/dev/null
+            aw_log "INFO" "cli" "用户已关闭 L4 命令包装器（恢复 skip_mount 零挂载）"
+            printf '[✓] 已关闭 L4 命令包装器，清理软链并恢复 skip_mount 零挂载模式（若曾开启 full 模式，软重启后彻底卸载挂载）。\n'
+            ;;
+        *)
+            sys_rm_lnk=""
+            [ -L "/system/bin/rm" ] && sys_rm_lnk="$(readlink "/system/bin/rm" 2>/dev/null || true)"
+            case "$sys_rm_lnk" in
+                *"antiwipe_wrapper"*)
+                    printf 'L4 命令包装器当前状态: full (已挂载生效)\n'
+                    ;;
+                *)
+                    if [ ! -f "$MODDIR/skip_mount" ] && [ -d "$MODDIR/system/bin" ]; then
+                        printf 'L4 命令包装器当前状态: full (待软重启挂载生效)\n'
+                    elif [ -L "$ksu_bin/rm" ] && readlink "$ksu_bin/rm" 2>/dev/null | grep -q "antiwipe_ksu/lib/wrapper_cmd.sh"; then
+                        printf 'L4 命令包装器当前状态: path (零挂载，仅对 PATH 前置环境生效)\n'
+                    else
+                        printf 'L4 命令包装器当前状态: off (skip_mount 零挂载)\n'
+                    fi
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+# 主命令分发
+ACTION="${1:-status}"
+shift 2>/dev/null || true
+
+case "$ACTION" in
+    status)
+        cmd_status "${1:-text}"
+        ;;
+    enforce)
+        rm -f "${AW_DATA_DIR}/disable" "${AW_RUN_DIR}/unlock_until" 2>/dev/null
+        aw_set_config_key "MODE" "enforce"
+        aw_load_config
+        if aw_policy_apply "enforce"; then
+            sh "$MODDIR/lib/daemon.sh" start >/dev/null 2>&1
+            printf '[✓] 已切换至【拦截模式 (enforce)】并通过内核策略加载！\n'
+            cmd_status
+        else
+            printf '[!] 切换至拦截模式时校验未完全通过，请查看上方状态与日志。\n' >&2
+            cmd_status
+            exit 1
+        fi
+        ;;
+    audit)
+        cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+        if [ "$cur_st" = "enforce" ]; then
+            aw_confirm_volume_down "从强制拦截模式 (enforce) 降级为观察模式 (audit)" || exit 1
+        fi
+        rm -f "${AW_RUN_DIR}/unlock_until" 2>/dev/null
+        aw_set_config_key "MODE" "audit"
+        aw_load_config
+        aw_policy_apply "audit"
+        sh "$MODDIR/lib/daemon.sh" start >/dev/null 2>&1
+        printf '[✓] 已切换至【观察模式 (audit)】：仅记录高危行为与发送通知，不阻断任何操作。\n'
+        ;;
+    lock)
+        rm -f "${AW_RUN_DIR}/unlock_until" 2>/dev/null
+        aw_load_config
+        aw_policy_apply "$MODE"
+        sh "$MODDIR/lib/daemon.sh" start >/dev/null 2>&1
+        printf '[✓] 已立即恢复 [%s] 模式保护状态。\n' "$MODE"
+        ;;
+    unlock)
+        dur_sec="${1:-300}"
+        case "$dur_sec" in
+            ''|*[!0-9]*)
+                printf '错误: 解锁时长必须为秒数 (如: antiwipe unlock 300)\n' >&2
+                exit 1
+                ;;
+        esac
+        if [ "$dur_sec" -lt 10 ] || [ "$dur_sec" -gt 3600 ]; then
+            printf '错误: 单次维护解锁时长需在 10 ~ 3600 秒之间。\n' >&2
+            exit 1
+        fi
+        aw_confirm_volume_down "开启 ${dur_sec} 秒临时维护解锁模式" || exit 1
+        now_s="$(date +%s)"
+        until_s=$((now_s + dur_sec))
+        mkdir -p "$AW_RUN_DIR" 2>/dev/null
+        printf '%s\n' "$until_s" > "${AW_RUN_DIR}/unlock_until"
+        aw_policy_unlock "maintenance_${dur_sec}s"
+        sh "$MODDIR/lib/daemon.sh" start >/dev/null 2>&1
+        aw_notify "antiwipe_unlock" "AntiWipe 已进入临时维护解锁" "将在 ${dur_sec} 秒后自动重新上锁（可执行 antiwipe lock 提前上锁）"
+        printf '[✓] 已进入临时维护模式 (%d 秒)，到期将由守护进程自动重新上锁。\n' "$dur_sec"
+        ;;
+    scan)
+        scan_target="${1:-}"
+        if [ -z "$scan_target" ]; then
+            aw_scan_all_modules "cli"
+        elif [ "$scan_target" = "--scripts" ]; then
+            aw_scan_extra_script_dirs "cli_scripts"
+        elif [ -f "$scan_target" ]; then
+            aw_scan_file "$scan_target"
+            printf '文件: %s\nSHA256: %s\n判定: %s\n详情: %s\n' \
+                "$scan_target" "${AW_SCAN_HASH:-unknown}" "$AW_SCAN_VERDICT" "${AW_SCAN_SUMMARY:-无命中}"
+            [ "$AW_SCAN_VERDICT" != "MALICIOUS" ]
+        elif [ -d "$scan_target" ]; then
+            aw_scan_module_dir "$scan_target" "cli"
+        else
+            printf '错误: 找不到扫描目标 %s\n' "$scan_target" >&2
+            exit 1
+        fi
+        ;;
+    selftest)
+        cmd_selftest
+        ;;
+    diag)
+        cmd_diag
+        ;;
+    log)
+        sub_l="${1:-30}"
+        case "$sub_l" in
+            json)
+                if [ -f "$AW_JSON_LOG" ]; then
+                    tail -n "${2:-30}" "$AW_JSON_LOG"
+                else
+                    printf '暂无拦截事件记录 (%s)\n' "$AW_JSON_LOG"
+                fi
+                ;;
+            clear)
+                : > "$AW_TEXT_LOG" 2>/dev/null
+                : > "$AW_JSON_LOG" 2>/dev/null
+                aw_log "INFO" "cli" "用户手动清空了历史日志"
+                printf '[✓] 日志已清空。\n'
+                ;;
+            ''|*[!0-9]*)
+                printf '用法: antiwipe log [行数|json|clear]\n' >&2
+                exit 1
+                ;;
+            *)
+                if [ -f "$AW_TEXT_LOG" ]; then
+                    tail -n "$sub_l" "$AW_TEXT_LOG"
+                else
+                    printf '暂无运行日志 (%s)\n' "$AW_TEXT_LOG"
+                fi
+                ;;
+        esac
+        ;;
+    whitelist)
+        wl_act="${1:-list}"
+        wl_val="${2:-}"
+        mkdir -p "$AW_DATA_DIR" 2>/dev/null
+        if [ ! -f "$AW_WHITELIST_FILE" ]; then
+            aw_unlock_config_immutable
+            cp -f "$MODDIR/whitelist.default.conf" "$AW_WHITELIST_FILE" 2>/dev/null
+            aw_sync_config_immutable
+        fi
+        case "$wl_act" in
+            list)
+                cat "$AW_WHITELIST_FILE"
+                ;;
+            add-mod)
+                [ -n "$wl_val" ] || { printf '用法: antiwipe whitelist add-mod <模块ID>\n' >&2; exit 1; }
+                cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+                if [ "$cur_st" = "enforce" ]; then
+                    aw_confirm_volume_down "在拦截模式下添加模块白名单 modid:${wl_val}" || exit 1
+                fi
+                aw_unlock_config_immutable
+                printf 'modid:%s\n' "$wl_val" >> "$AW_WHITELIST_FILE"
+                aw_sync_config_immutable "$cur_st"
+                aw_log "INFO" "cli" "添加模块白名单: modid:${wl_val}"
+                printf '[✓] 已加入模块白名单: modid:%s\n' "$wl_val"
+                ;;
+            add-sha256)
+                [ -n "$wl_val" ] || { printf '用法: antiwipe whitelist add-sha256 <SHA256>\n' >&2; exit 1; }
+                cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+                if [ "$cur_st" = "enforce" ]; then
+                    aw_confirm_volume_down "在拦截模式下添加文件白名单 sha256:${wl_val}" || exit 1
+                fi
+                aw_unlock_config_immutable
+                printf 'sha256:%s\n' "$wl_val" >> "$AW_WHITELIST_FILE"
+                aw_sync_config_immutable "$cur_st"
+                aw_log "INFO" "cli" "添加文件哈希白名单: sha256:${wl_val}"
+                printf '[✓] 已加入哈希白名单: sha256:%s\n' "$wl_val"
+                ;;
+            del)
+                [ -n "$wl_val" ] || { printf '用法: antiwipe whitelist del <模块ID或SHA256>\n' >&2; exit 1; }
+                aw_unlock_config_immutable
+                tmp_wl="${AW_WHITELIST_FILE}.tmp.$$"
+                grep -Fv "$wl_val" "$AW_WHITELIST_FILE" > "$tmp_wl" 2>/dev/null || true
+                mv -f "$tmp_wl" "$AW_WHITELIST_FILE"
+                aw_sync_config_immutable
+                aw_log "INFO" "cli" "移除白名单项: ${wl_val}"
+                printf '[✓] 已移除包含 %s 的白名单条目。\n' "$wl_val"
+                ;;
+            *)
+                printf '用法: antiwipe whitelist <list|add-mod|add-sha256|del> [值]\n' >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    config)
+        cfg_act="${1:-show}"
+        cfg_k="${2:-}"
+        cfg_v="${3:-}"
+        case "$cfg_act" in
+            show)
+                [ -f "$AW_CONF_FILE" ] && cat "$AW_CONF_FILE" || cat "$MODDIR/config.default.conf"
+                ;;
+            set)
+                if [ -z "$cfg_k" ] || [ -z "$cfg_v" ]; then
+                    printf '用法: antiwipe config set <KEY> <VALUE>\n' >&2
+                    exit 1
+                fi
+                cur_st="$(cat "$AW_STATE_FILE" 2>/dev/null || printf 'unknown')"
+                # 防止恶意脚本通过修改敏感配置绕过物理音量键、开启运行时SD卡解锁或打开可信域
+                if [ "$cur_st" = "enforce" ]; then
+                    case "$cfg_k" in
+                        REQUIRE_HW_KEY_CONFIRM|MODE|EXCLUDE_BLK_TYPES|ALLOW_RUNTIME_SDCARD_DISABLE|ENABLE_TRUSTED_DOMAIN|PROTECT_CONFIG_IMMUTABLE|CANARY_ENABLED|BLOCK_SU_REBOOT|EMERGENCY_REBOOT_ENABLED)
+                            aw_confirm_volume_down "在拦截模式下修改敏感配置 ${cfg_k}=${cfg_v}" || exit 1
+                            ;;
+                    esac
+                fi
+                aw_set_config_key "$cfg_k" "$cfg_v"
+                aw_log "INFO" "cli" "配置更新: ${cfg_k}=${cfg_v}"
+                printf '[✓] 已更新配置 %s="%s"（执行 antiwipe lock 可立即重载策略）。\n' "$cfg_k" "$cfg_v"
+                ;;
+            *)
+                printf '用法: antiwipe config <show|set> [KEY] [VALUE]\n' >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    wrapper)
+        cmd_wrapper "${1:-status}"
+        ;;
+    daemon)
+        sh "$MODDIR/lib/daemon.sh" "${1:-status}"
+        ;;
+    help|-h|--help|*)
+        cat <<'EOF'
+AntiWipe KSU 防格机卫士 v1.0 命令行说明
+用法: su -c antiwipe <命令> [参数]
+
+核心命令:
+  status [--json]            查看当前防护状态、生命周期(冷/软重启)、Canary、哨兵与守护状态
+  selftest                   运行 8 项零风险真机无害自检（含防切域、注释防误报与 Canary 校验）
+  diag                       输出深度内核策略与哨兵原始报错诊断报告（零风险只读探测）
+  enforce                    切换为【强制拦截模式】（内核级阻断块设备写入与 setenforce 0）
+  audit                      切换为【观察模式】（严格纯检测、零阻断、绝不自动禁用模块或强杀）
+  unlock [秒数]              临时维护解锁（默认 300 秒，需按下机身音量减键确认，到期自动重锁）
+  lock                       提前结束维护模式并立即恢复上锁
+
+巡检与审计:
+  scan                       扫描全部已安装/待更新 KSU 模块及 KSU .d / tmp 扩展脚本
+  scan --scripts             专项扫描 KSU .d、/data/local/tmp 及 /sdcard/Download 中的 .sh 脚本
+  scan <文件或目录路径>      静态扫描指定可疑 .sh 脚本或二进制（支持 gzexe 解包，纯注释行不误报）
+  log [行数|json|clear]      查看最近运行日志、JSONL 拦截取证记录或清空日志
+  whitelist <list|add-mod|add-sha256|del> [值]
+                             管理模块或脚本 SHA256 白名单
+
+高级配置:
+  config show                查看完整配置文件 (/data/adb/antiwipe/config.conf)
+  config set <KEY> <VAL>     修改配置项 (如 BLOCK_SU_REBOOT 1 / EMERGENCY_REBOOT_ENABLED 1 / KILL_ON_VIOLATION 1)
+  wrapper <status|full|path|off>
+                             管理 L4 软格机/双清包装器（full=防/system/bin遮蔽需软重启 / path=仅PATH前置生效 / off=关闭）
+  daemon <status|start|stop|restart>
+                             管理 L2 后台 AVC 取证、Canary 监测与防篡改守护进程
+
+紧急救砖开关:
+  1) 运行时立即解锁(需Root): 创建 /data/adb/antiwipe/disable，10 秒内自动解锁；
+  2) 启动期救砖开关(免Root): 创建 /sdcard/antiwipe_disable 后执行重启/软重启，启动阶段将跳过上锁
+     (注：为防低权限存储应用静默解锁，运行时默认不响应 /sdcard 开关)；
+  3) 终极兜底: 本模块零分区修改、无 sepolicy.rule，任何情况下硬重启设备均 100% 恢复未上锁状态。
+EOF
+        ;;
+esac
