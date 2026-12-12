@@ -182,3 +182,29 @@ su -c antiwipe whitelist list # 看白名单
 5. **硬重启即无防护**：临时 Root 的固有边界——硬重启后 Root 与防护一起消失，重新提权后记得软重启让模块重新上锁，并确认状态为「防护运行中」再运行陌生脚本。
 
 欢迎提 Issue 反馈混淆绕过思路与机型兼容情况，反馈时请附 `antiwipe status` / `antiwipe diag` 输出（注意脱敏）。
+
+---
+
+## 五、开源协议 / License
+
+Copyright (C) 2026 0xwlx
+
+本项目以 **GNU General Public License v3.0（GPL-3.0）** 发布，协议全文见仓库根目录 [LICENSE](LICENSE) 文件。
+
+协议要点简述（不替代协议全文）：
+
+- 你可以自由使用、复制、修改和分发本项目，包括用于商业用途；
+- 修改或衍生作品在分发时必须同样以 GPL-3.0 开源，并保留原作者的版权声明与协议声明，注明你所做的修改；
+- 本项目**不提供任何担保**（无适销性或特定用途适用性的明示/默示担保）。
+
+**免责声明**：本模块按「现状」提供。刷机、Root 及运行涉及系统底层的模块本身存在风险，包括但不限于数据丢失、系统损坏或设备变砖；使用前请自行备份重要数据并确认机型/环境兼容性。因使用本模块造成的任何数据丢失、设备损坏或其他后果，由使用者自行承担，作者不承担责任。本模块的能力边界见上文「能力边界与已知局限」一节——它降低格机风险，但不保证拦截一切攻击。
+
+---
+
+Copyright (C) 2026 0xwlx
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**; see the [LICENSE](LICENSE) file in the repository root for the full text.
+
+In short (not a substitute for the license text): you may freely use, copy, modify, and distribute this project, including commercially; derivative works, when distributed, must remain open source under GPL-3.0 with the original copyright and license notices preserved and changes noted. This project comes with **no warranty** of any kind.
+
+**Disclaimer**: This module is provided "as is". Flashing, Root, and running low-level system modules carry inherent risks, including data loss, system damage, or bricking. Back up your data and verify compatibility before use. The author is not liable for any data loss, device damage, or other consequences arising from its use. See the capability-boundaries section above — it reduces wipe risk but does not guarantee blocking every attack.
