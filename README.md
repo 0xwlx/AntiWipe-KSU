@@ -1,12 +1,12 @@
 # AntiWipe KSU 防格机卫士 v1.0（公开测试版 Beta）
 
 - **版本**：`v1.0` (`versionCode=1000`)
-- **作者**：`0xwlx`
+- **作者**：`x0wlx`
 - **适用环境**：**锁 Bootloader 临时 Root**（靠软重启维持环境）以及 **KernelSU 及其分支（SukiSU / SukiSU-Ultra / KernelSU-Next / MKSU）**
 
 > 当前为 **v1.0 公开测试版（Beta）**。本模块专注于**防止恶意脚本/模块擦除底层物理分区（硬格机）与清空核心用户目录（软格机）**，**不防**已获 Root 授权后的隐私数据读取或外传窃密（如读取应用数据库/相册上传）。
 
-> GitHub：https://github.com/0xwlx/AntiWipe-KSU ｜ 下载：[Releases](https://github.com/0xwlx/AntiWipe-KSU/releases)
+> GitHub：https://github.com/x0wlx/AntiWipe-KSU ｜ 下载：[Releases](https://github.com/x0wlx/AntiWipe-KSU/releases)
 >
 > 真机验证：vivo Y200t / Android 14 / SukiSU（L1 内核硬拦截已实测）。
 
@@ -18,7 +18,7 @@
 
 ## 下载与哈希校验
 
-从 [Releases](https://github.com/0xwlx/AntiWipe-KSU/releases) 下载 `antiwipe-ksu-v1.0-beta.zip` 和 `antiwipe-ksu-v1.0-beta.zip.sha256`，刷入前校验完整性：
+从 [Releases](https://github.com/x0wlx/AntiWipe-KSU/releases) 下载 `antiwipe-ksu-v1.0-beta.zip` 和 `antiwipe-ksu-v1.0-beta.zip.sha256`，刷入前校验完整性：
 
 ```sh
 sha256sum -c antiwipe-ksu-v1.0-beta.zip.sha256
@@ -187,7 +187,7 @@ su -c antiwipe whitelist list # 看白名单
 
 ## 五、开源协议 / License
 
-Copyright (C) 2026 0xwlx
+Copyright (C) 2026 x0wlx
 
 本项目以 **GNU General Public License v3.0（GPL-3.0）** 发布，协议全文见仓库根目录 [LICENSE](LICENSE) 文件。
 
@@ -201,7 +201,7 @@ Copyright (C) 2026 0xwlx
 
 ---
 
-Copyright (C) 2026 0xwlx
+Copyright (C) 2026 x0wlx
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)**; see the [LICENSE](LICENSE) file in the repository root for the full text.
 
